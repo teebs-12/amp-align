@@ -1,0 +1,459 @@
+-- Phase Align: everything that talks to REAPER.
+--   * pick clones and references from the track selection
+--   * render a track (with its FX, after its fader) to a temporary stem, read it, delete the stem
+--   * measure, set the clone's playback offset and polarity, check again
+-- Everything the script changes besides the clone's offset and polarity is put back afterwards.
+
+local A = require("align")
+local X = require("xcorr")
+
+local S = {}
+
+local EXT = "PhaseAlign"
+local STEM_ACTION = "Track: Render selected area of tracks to stereo post-fader stem tracks (and mute originals)"
+S.ANALYSIS_SECONDS = 8
+S.MAX_PASSES = 4
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Tracks
+
+function S.track_number(tr) return math.floor(reaper.GetMediaTrackInfo_Value(tr, "IP_TRACKNUMBER")) end
+
+function S.track_label(tr)
+  if not tr or not reaper.ValidatePtr(tr, "MediaTrack*") then return "(track gone)" end
+  local _, name = reaper.GetTrackName(tr)
+  local n = S.track_number(tr)
+  if name == "Track " .. n then return "Track " .. n end
+  return string.format("Track %d \"%s\"", n, name)
+end
+
+function S.track_by_guid(guid)
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    if reaper.GetTrackGUID(tr) == guid then return tr end
+  end
+end
+
+local function root_source(src)
+  local parent = reaper.GetMediaSourceParent(src)
+  while parent do
+    src = parent
+    parent = reaper.GetMediaSourceParent(src)
+  end
+  return src
+end
+
+-- Every track with its audio items, in the shape align.plan wants.
+function S.describe_tracks()
+  local out = {}
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    local items = {}
+    for j = 0, reaper.CountTrackMediaItems(tr) - 1 do
+      local it = reaper.GetTrackMediaItem(tr, j)
+      local take = reaper.GetActiveTake(it)
+      if take and not reaper.TakeIsMIDI(take) then
+        local src = root_source(reaper.GetMediaItemTake_Source(take))
+        items[#items + 1] = {
+          file = reaper.GetMediaSourceFileName(src),
+          pos = reaper.GetMediaItemInfo_Value(it, "D_POSITION"),
+          len = reaper.GetMediaItemInfo_Value(it, "D_LENGTH"),
+          offs = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
+        }
+      end
+    end
+    out[#out + 1] = { index = i + 1, items = items }
+  end
+  return out
+end
+
+-- Jobs for the selected tracks: { clone = MediaTrack, ref = MediaTrack, why = "..." }, plus the selected
+-- tracks that turned out to be the original of the others, and how many tracks were selected.
+function S.selection_jobs()
+  local selected = {}
+  for i = 0, reaper.CountSelectedTracks(0) - 1 do
+    selected[#selected + 1] = S.track_number(reaper.GetSelectedTrack(0, i))
+  end
+  local plan, refs_only = A.plan(S.describe_tracks(), selected)
+  local jobs = {}
+  for _, p in ipairs(plan) do
+    jobs[#jobs + 1] = { clone = reaper.GetTrack(0, p.clone - 1), ref = reaper.GetTrack(0, p.ref - 1), why = p.why }
+  end
+  local refs = {}
+  for _, n in ipairs(refs_only) do refs[#refs + 1] = reaper.GetTrack(0, n - 1) end
+  return jobs, refs, #selected
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Which part of the song to analyse
+
+-- The time selection if there is one; otherwise the stretch of the clone's own audio with the most playing in
+-- it (read straight from its items at a low rate, which is quick).
+function S.analysis_range(track)
+  local ts, te = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+  if te - ts >= 1 then return ts, math.min(te, ts + 30), "time selection" end
+
+  local RATE, BLOCK = 2000, 500 -- 0.25 s blocks
+  local want = math.floor(S.ANALYSIS_SECONDS * RATE / BLOCK)
+  local best_start, best_score
+  local blocks_all = {}
+  for j = 0, reaper.CountTrackMediaItems(track) - 1 do
+    local it = reaper.GetTrackMediaItem(track, j)
+    local take = reaper.GetActiveTake(it)
+    if take and not reaper.TakeIsMIDI(take) then
+      local pos = reaper.GetMediaItemInfo_Value(it, "D_POSITION")
+      local len = math.min(reaper.GetMediaItemInfo_Value(it, "D_LENGTH"), 900)
+      local nch = math.max(1, reaper.GetMediaSourceNumChannels(reaper.GetMediaItemTake_Source(take)))
+      local acc = reaper.CreateTakeAudioAccessor(take)
+      local nblocks = math.floor(len * RATE / BLOCK)
+      local CH = 40
+      local buf = reaper.new_array(CH * BLOCK * nch)
+      local rms = {}
+      for b0 = 0, nblocks - 1, CH do
+        local nb = math.min(CH, nblocks - b0)
+        buf.clear()
+        reaper.GetAudioAccessorSamples(acc, RATE, nch, b0 * BLOCK / RATE, nb * BLOCK, buf)
+        local t = buf.table(1, nb * BLOCK * nch)
+        for b = 0, nb - 1 do
+          local e = 0
+          for i = b * BLOCK * nch + 1, (b + 1) * BLOCK * nch do e = e + t[i] * t[i] end
+          rms[b0 + b + 1] = math.sqrt(e / (BLOCK * nch))
+        end
+      end
+      reaper.DestroyAudioAccessor(acc)
+      blocks_all[#blocks_all + 1] = { pos = pos, rms = rms }
+    end
+  end
+  local loudest = 0
+  for _, it in ipairs(blocks_all) do
+    for _, r in ipairs(it.rms) do if r > loudest then loudest = r end end
+  end
+  if loudest <= 0 then return nil end
+  for _, it in ipairs(blocks_all) do
+    local active = {}
+    for i, r in ipairs(it.rms) do active[i] = r > loudest * 0.1 and 1 or 0 end
+    local n = #active
+    local w = math.min(want, n)
+    local s = 0
+    for i = 1, w do s = s + active[i] end
+    local function consider(first, sc)
+      if not best_score or sc > best_score then best_score, best_start = sc, it.pos + (first - 1) * BLOCK / RATE end
+    end
+    consider(1, s)
+    for i = w + 1, n do
+      s = s + active[i] - active[i - w]
+      consider(i - w + 1, s)
+    end
+  end
+  if not best_start then return nil end
+  return best_start, best_start + S.ANALYSIS_SECONDS, "busiest " .. S.ANALYSIS_SECONDS .. " s of the clone"
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Rendering
+
+function S.stem_command()
+  if S._stem_cmd then return S._stem_cmd end
+  local sec = reaper.SectionFromUniqueID(0)
+  local function name(id)
+    local ok, s = pcall(reaper.kbd_getTextFromCmd, id, sec)
+    return ok and s or ""
+  end
+  local cached = tonumber(reaper.GetExtState(EXT, "stem_cmd"))
+  if cached and name(cached) == STEM_ACTION then
+    S._stem_cmd = cached
+    return cached
+  end
+  for id = 40000, 50000 do
+    if name(id) == STEM_ACTION then
+      reaper.SetExtState(EXT, "stem_cmd", tostring(id), true)
+      S._stem_cmd = id
+      return id
+    end
+  end
+end
+
+local function all_guids()
+  local set = {}
+  for i = 0, reaper.CountTracks(0) - 1 do set[reaper.GetTrackGUID(reaper.GetTrack(0, i))] = true end
+  return set
+end
+
+local function files_in_use()
+  local set = {}
+  for i = 0, reaper.CountMediaItems(0) - 1 do
+    local it = reaper.GetMediaItem(0, i)
+    for k = 0, reaper.CountTakes(it) - 1 do
+      local take = reaper.GetTake(it, k)
+      if take then
+        local src = reaper.GetMediaItemTake_Source(take)
+        if src then set[reaper.GetMediaSourceFileName(root_source(src))] = true end
+      end
+    end
+  end
+  return set
+end
+
+local function read_mono(take, srate, nch, len)
+  local acc = reaper.CreateTakeAudioAccessor(take)
+  local total = math.floor(len * srate)
+  local out = {}
+  local CH = 32768
+  local buf = reaper.new_array(CH * nch)
+  local pos = 0
+  while pos < total do
+    local n = math.min(CH, total - pos)
+    buf.clear()
+    reaper.GetAudioAccessorSamples(acc, srate, nch, pos / srate, n, buf)
+    local t = buf.table(1, n * nch)
+    for i = 0, n - 1 do
+      local s = 0
+      for c = 1, nch do s = s + t[i * nch + c] end
+      out[pos + i + 1] = s / nch
+    end
+    pos = pos + n
+  end
+  reaper.DestroyAudioAccessor(acc)
+  return out
+end
+
+-- Render one track (FX and fader included) between t0 and t1 and return its audio as mono samples and the
+-- sample rate. The temporary stem track and its file are removed again; the caller restores mutes/selection.
+function S.render(track, t0, t1)
+  local cmd = S.stem_command()
+  if not cmd then return nil, "REAPER's \"" .. STEM_ACTION .. "\" action was not found." end
+  reaper.SetMediaTrackInfo_Value(track, "B_MUTE", 0)
+  local before = all_guids()
+  reaper.SetOnlyTrackSelected(track)
+  reaper.GetSet_LoopTimeRange(true, false, t0, t1, false)
+  reaper.Main_OnCommand(cmd, 0)
+
+  local new = {}
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    if not before[reaper.GetTrackGUID(tr)] then new[#new + 1] = tr end
+  end
+  if #new == 0 then return nil, "the render made no stem (cancelled?)" end
+
+  local samples, srate
+  local files = {}
+  for _, tr in ipairs(new) do
+    for j = 0, reaper.CountTrackMediaItems(tr) - 1 do
+      local it = reaper.GetTrackMediaItem(tr, j)
+      local take = reaper.GetActiveTake(it)
+      if take then
+        local src = reaper.GetMediaItemTake_Source(take)
+        files[#files + 1] = reaper.GetMediaSourceFileName(src)
+        if not samples then
+          srate = reaper.GetMediaSourceSampleRate(src)
+          local nch = math.max(1, reaper.GetMediaSourceNumChannels(src))
+          samples = read_mono(take, srate, nch, reaper.GetMediaItemInfo_Value(it, "D_LENGTH"))
+        end
+      end
+    end
+  end
+  for _, tr in ipairs(new) do reaper.DeleteTrack(tr) end
+  -- Delete the stem files, but never a file anything left in the project still plays.
+  local used = files_in_use()
+  for _, f in ipairs(files) do
+    if f ~= "" and not used[f] then
+      os.remove(f)
+      os.remove(f .. ".reapeaks")
+    end
+  end
+  if not samples then return nil, "the stem had no audio" end
+  return samples, srate
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- State that is put back after the renders
+
+local function save_state()
+  local st = { tracks = {}, items = {} }
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    st.tracks[#st.tracks + 1] = {
+      tr = tr,
+      sel = reaper.GetMediaTrackInfo_Value(tr, "I_SELECTED"),
+      mute = reaper.GetMediaTrackInfo_Value(tr, "B_MUTE"),
+      solo = reaper.GetMediaTrackInfo_Value(tr, "I_SOLO"),
+    }
+  end
+  for i = 0, reaper.CountMediaItems(0) - 1 do
+    local it = reaper.GetMediaItem(0, i)
+    st.items[#st.items + 1] = { it = it, sel = reaper.IsMediaItemSelected(it) }
+  end
+  st.ts, st.te = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+  st.cursor = reaper.GetCursorPosition()
+  st.view0, st.view1 = reaper.GetSet_ArrangeView2(0, false, 0, 0, 0, 0)
+  return st
+end
+
+local function unsolo_all(st)
+  for _, t in ipairs(st.tracks) do
+    if t.solo ~= 0 then reaper.SetMediaTrackInfo_Value(t.tr, "I_SOLO", 0) end
+  end
+end
+
+local function restore_state(st)
+  for _, t in ipairs(st.tracks) do
+    if reaper.ValidatePtr(t.tr, "MediaTrack*") then
+      reaper.SetMediaTrackInfo_Value(t.tr, "I_SELECTED", t.sel)
+      reaper.SetMediaTrackInfo_Value(t.tr, "B_MUTE", t.mute)
+      reaper.SetMediaTrackInfo_Value(t.tr, "I_SOLO", t.solo)
+    end
+  end
+  for _, i in ipairs(st.items) do
+    if reaper.ValidatePtr(i.it, "MediaItem*") then reaper.SetMediaItemSelected(i.it, i.sel) end
+  end
+  reaper.GetSet_LoopTimeRange(true, false, st.ts, st.te, false)
+  reaper.SetEditCurPos(st.cursor, false, false)
+  reaper.GetSet_ArrangeView2(0, true, 0, 0, st.view0, st.view1)
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Offset and polarity
+
+function S.read_fix(tr)
+  return {
+    offset = reaper.GetMediaTrackInfo_Value(tr, "D_PLAY_OFFSET"),
+    flag = reaper.GetMediaTrackInfo_Value(tr, "I_PLAY_OFFSET_FLAG"),
+    phase = reaper.GetMediaTrackInfo_Value(tr, "B_PHASE"),
+  }
+end
+
+function S.write_fix(tr, f)
+  if not reaper.ValidatePtr(tr, "MediaTrack*") then return end
+  reaper.SetMediaTrackInfo_Value(tr, "D_PLAY_OFFSET", f.offset)
+  reaper.SetMediaTrackInfo_Value(tr, "I_PLAY_OFFSET_FLAG", f.flag)
+  reaper.SetMediaTrackInfo_Value(tr, "B_PHASE", f.phase)
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Aligning
+
+local function align_one(job, cache)
+  local clone, ref = job.clone, job.ref
+  local r = {
+    clone_guid = reaper.GetTrackGUID(clone), ref_guid = reaper.GetTrackGUID(ref),
+    clone_label = S.track_label(clone), ref_label = S.track_label(ref), why = job.why,
+    notes = {},
+  }
+  local t0, t1, range_why = S.analysis_range(clone)
+  if not t0 then
+    r.status, r.message = "error", "the clone has no audio to analyse"
+    return r
+  end
+  r.range = string.format("%.1f–%.1f s (%s)", t0, t1, range_why)
+
+  local key = r.ref_guid .. "@" .. t0 .. "-" .. t1
+  local ref_audio, srate = cache[key], cache[key .. "#sr"]
+  if not ref_audio then
+    local err
+    ref_audio, err = S.render(ref, t0, t1)
+    if not ref_audio then
+      r.status, r.message = "error", "rendering the reference failed: " .. tostring(err)
+      return r
+    end
+    srate = err
+    cache[key], cache[key .. "#sr"] = ref_audio, srate
+  end
+  r.srate = srate
+
+  r.orig = S.read_fix(clone)
+  local orig_s = A.effective_offset(r.orig.offset, r.orig.flag, srate)
+  local cur = orig_s
+  local flipped, prev_lag = false, nil
+  for pass = 1, S.MAX_PASSES do
+    local audio, err = S.render(clone, t0, t1)
+    if not audio then
+      r.status, r.message = "error", "rendering the clone failed: " .. tostring(err)
+      break
+    end
+    local m, why = X.measure(ref_audio, audio, srate)
+    local v = A.verdict(m)
+    r.measure = m
+    if pass == 1 then r.first = m end
+    if v == "no_signal" or v == "unclear" then
+      if pass == 1 then
+        r.status = v
+        r.message = v == "no_signal"
+          and ("one of the tracks is silent in the analysed range (" .. tostring(why) .. ")")
+          or "the two tracks don't line up clearly anywhere within ±50 ms, so nothing was changed"
+      else
+        r.notes[#r.notes + 1] = "the check after correcting was unclear"
+      end
+      break
+    end
+    local tol = pass == 1 and A.LAG_TOLERANCE or 0.5
+    local time_ok = math.abs(m.lag) <= tol
+    if time_ok and m.polarity > 0 then break end
+    if pass == S.MAX_PASSES then
+      r.notes[#r.notes + 1] = string.format("still %.2f samples off after %d tries", m.lag, pass)
+      break
+    end
+    if m.polarity < 0 then
+      if flipped then
+        r.notes[#r.notes + 1] = "after flipping the polarity the render still came out inverted"
+        break
+      end
+      reaper.SetMediaTrackInfo_Value(clone, "B_PHASE", 1 - reaper.GetMediaTrackInfo_Value(clone, "B_PHASE"))
+      flipped = true
+    end
+    if not time_ok then
+      if prev_lag and math.abs(prev_lag) > 1 and math.abs(m.lag - prev_lag) < 0.5 then
+        r.notes[#r.notes + 1] = "the render did not pick up the playback offset"
+        break
+      end
+      cur = A.new_offset(cur, m.lag, srate)
+      reaper.SetMediaTrackInfo_Value(clone, "D_PLAY_OFFSET", cur)
+      reaper.SetMediaTrackInfo_Value(clone, "I_PLAY_OFFSET_FLAG", A.active_flag(r.orig.flag))
+    end
+    prev_lag = m.lag
+  end
+  -- The clone's sound changed: a later job that uses it as reference must render it again.
+  for k in pairs(cache) do
+    if k:sub(1, #r.clone_guid) == r.clone_guid then cache[k] = nil end
+  end
+  r.fixed = S.read_fix(clone)
+  r.change_s = A.effective_offset(r.fixed.offset, r.fixed.flag, srate) - orig_s
+  r.flipped = flipped
+  if not r.status then
+    r.status = A.verdict(r.first) == "weak" and "weak" or "done"
+  end
+  return r
+end
+
+-- Align every job. Returns the results (one per job) and the undo point's name.
+function S.run(jobs)
+  if reaper.GetPlayState() & 1 ~= 0 then reaper.OnStopButton() end
+  local st = save_state()
+  reaper.Undo_BeginBlock2(0)
+  reaper.PreventUIRefresh(1)
+  unsolo_all(st)
+  local cache, results = {}, {}
+  local ok, err = pcall(function()
+    for _, job in ipairs(jobs) do
+      if reaper.ValidatePtr(job.clone, "MediaTrack*") and reaper.ValidatePtr(job.ref, "MediaTrack*") then
+        results[#results + 1] = align_one(job, cache)
+      end
+    end
+  end)
+  restore_state(st)
+  reaper.PreventUIRefresh(-1)
+  local parts = {}
+  for _, r in ipairs(results) do
+    if r.change_s and (math.abs(r.change_s * (r.srate or 48000)) >= A.LAG_TOLERANCE or r.flipped) then
+      parts[#parts + 1] = string.format("track %s %+.2f ms%s", r.clone_label:match("^Track (%d+)") or "?",
+        r.change_s * 1000, r.flipped and " polarity flipped" or "")
+    end
+  end
+  local undo_name = "Phase Align: " .. (#parts > 0 and table.concat(parts, ", ") or "no change")
+  reaper.Undo_EndBlock2(0, undo_name, -1)
+  reaper.TrackList_AdjustWindows(false)
+  reaper.UpdateArrange()
+  if not ok then error(err, 0) end
+  return results, undo_name
+end
+
+return S

@@ -1,0 +1,71 @@
+# Phase Align
+
+A REAPER script that lines up a duplicated track with its original: timing and polarity, automatically.
+
+You duplicate a guitar track and put a different amp or plugin on the copy. The copy now comes out a little
+early or late, because of latency the plugin doesn't report or a cab IR with pre-delay, and sometimes upside
+down. Played together, the two tracks thin out and comb-filter. Phase Align measures that and fixes it, so you
+don't have to nudge milliseconds by ear.
+
+## Use
+
+1. Dial in the tone on the copy.
+2. Select the copy. To align several copies to one original, select all the copies.
+3. Run **Phase Align**.
+4. When the window says **Done**, press play and listen.
+
+The window shows what it did, for example:
+
+> Track 10 "Gtr Clone" lined up to Track 9 "Gtr": moved −0.73 ms (−35.0 samples) earlier, polarity flipped. Match 94 %.
+
+| Button | What it does |
+| --- | --- |
+| **Hearing: corrected / original** | A/B: switches between the corrected and the original settings. Whatever you hear when you close the window is what stays. |
+| **Re-align** | Measures again, for example after changing the tone. |
+| **Undo** | Puts everything back. REAPER's own undo works too: each run is one undo point. |
+| Reference dropdown | Pick a different original if the guess was wrong. |
+
+## How it works
+
+- **Finding the original.** It looks for the track that plays the same audio file at the same position. If
+  several match, it picks the nearest one above. If none match, it uses the track above.
+- **Rendering.** It renders a few seconds of both tracks with all their FX, faster than real time. By default
+  that is the busiest 8 seconds of the copy; if a time selection is set, it uses that instead. It uses REAPER's
+  own post-fader stem render, so REAPER's plugin latency compensation is included: it measures what you hear.
+  The temporary stem tracks and files are deleted again. Selection, mutes, solos and the time selection are put
+  back.
+- **Measuring.** It cross-correlates the two renders, averaged over many short windows, and searches ±50 ms.
+  This gives:
+  - the offset, to a fraction of a sample;
+  - the polarity, from the sign of the peak;
+  - a match figure: how alike the two tones are once lined up.
+- **Fixing.** It sets the copy's **track playback offset** (Routing window → *Track playback offset*) and its
+  **polarity** button. Your items don't move. It then renders and measures once more to check the result.
+
+The two tracks are only changed if they clearly line up somewhere within ±50 ms.
+
+**A limit of any delay-based fix:** two different amps don't just delay the sound, they also shift its phase by
+different amounts at different frequencies. Phase Align finds the single best delay and polarity. When the
+match figure is low, the window says so. Getting closer than that needs frequency-dependent all-pass
+correction, which is what plugins with a "spectral" mode do.
+
+## Install
+
+Requires REAPER 6.20 or later (track playback offset) and ReaImGui 0.10 or later (ReaPack → ReaTeam Extensions).
+
+```sh
+tools/install_local.sh
+```
+
+Then, in REAPER: **Actions → Show action list → New action… → Load ReaScript…**, and pick
+`Scripts/PhaseAlign/PhaseAlign.lua`. Give it a shortcut or a toolbar button if you like.
+
+## Tests
+
+`tests/run.sh` runs the offline tests (plain Lua 5.4, no REAPER needed). They measure a synthetic, strummed
+guitar-like signal against delayed, inverted, filtered and noisy copies of itself, and check the reference
+picking and the offset sign convention.
+
+## Licence
+
+MIT, see `LICENSE`.
