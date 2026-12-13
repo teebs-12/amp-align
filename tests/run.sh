@@ -1,8 +1,9 @@
 #!/bin/sh
 # Run the offline unit tests (plain Lua, no REAPER) and syntax-check every file.
-# Interpreter: $LUA, else lua5.4 / lua on PATH. REAPER runs scripts with Lua 5.4.
+# Interpreter: $LUA, else lua5.4 / lua on PATH, else ~/.local/bin/lua5.4. REAPER runs scripts with Lua 5.4.
 here=$(cd "$(dirname "$0")/.." && pwd)
-LUA=${LUA:-$(command -v lua5.4 || command -v lua)}
+if [ -z "$LUA" ]; then LUA=$(command -v lua5.4 || command -v lua); fi
+if [ -z "$LUA" ] && [ -x "$HOME/.local/bin/lua5.4" ]; then LUA="$HOME/.local/bin/lua5.4"; fi
 if [ -z "$LUA" ]; then echo "no Lua 5.4 found: set LUA=/path/to/lua"; exit 1; fi
 rc=0
 for f in "$here"/PhaseAlign.lua "$here"/lib/*.lua; do
