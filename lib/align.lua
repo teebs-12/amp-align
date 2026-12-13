@@ -36,7 +36,7 @@ local function shares_audio(ci, ti)
   return 0
 end
 
--- Score of track t as a reference for clone c: 1000 per item with the same file at the same place, 1 per
+-- How much track c shares with track t: 1000 per item with the same file at the same place, 1 per
 -- overlapping item with the same file.
 local function score(c, t)
   local s = 0
@@ -46,72 +46,39 @@ local function score(c, t)
   return s
 end
 
--- Best-scoring track among those allow(t) accepts; ties go to the nearest track above, then the nearest below.
-local function best_match(tracks, c, allow)
-  local best, bs = nil, 0
-  for _, t in ipairs(tracks) do
-    if t.index ~= c.index and allow(t) then
-      local s = score(c, t)
-      if s > 0 then
-        local better = s > bs
-        if s == bs and best then
-          local da, db = c.index - t.index, c.index - best.index
-          -- prefer above (positive distance), then the smaller distance
-          if (da > 0) ~= (db > 0) then better = da > 0 else better = math.abs(da) < math.abs(db) end
-        end
-        if better then best, bs = t, s end
-      end
-    end
-  end
-  return best, bs
-end
-
--- tracks: array of { index = 1-based track number, name = "...", items = { {file, pos, len, offs}, ... } }
+-- tracks: array of { index = 1-based track number, items = { {file, pos, len, offs}, ... } }
 -- selected: array of track numbers the user selected.
--- Returns pairs { clone = n, ref = n, why = "..." } in track order (references are always aligned before
--- the clones that use them), and a list of selected track numbers that ended up being a reference only.
+-- The topmost selected track is the master: it is never changed.
+--   * Only the master selected: every other track that plays the same audio is a copy to align.
+--   * More tracks selected: those are the copies, whatever they play.
+-- Returns pairs { clone = n, ref = master, why = "..." } in track order, and the master's track number.
 function A.plan(tracks, selected)
-  local by_index, sel = {}, {}
+  local by_index, seen, order = {}, {}, {}
   for _, t in ipairs(tracks) do by_index[t.index] = t end
-  local order = {}
   for _, n in ipairs(selected) do
-    if by_index[n] and not sel[n] then
-      sel[n] = true
+    if by_index[n] and not seen[n] then
+      seen[n] = true
       order[#order + 1] = n
     end
   end
   table.sort(order)
+  if #order == 0 then return {}, nil end
+  local master = by_index[order[1]]
 
-  local pairs_, refs_only = {}, {}
-  for _, n in ipairs(order) do
-    local c = by_index[n]
-    local r, s = best_match(tracks, c, function(t) return not sel[t.index] end)
-    local why
-    if r then
-      why = s >= 1000 and "same audio, same position" or "same audio file"
-    else
-      -- Several copies selected together: the topmost one with the same audio is the reference.
-      r = best_match(tracks, c, function(t) return sel[t.index] and t.index < n end)
-      if r then
-        why = "same audio (topmost selected copy)"
-      else
-        local other_sel = best_match(tracks, c, function(t) return sel[t.index] end)
-        if other_sel then
-          refs_only[#refs_only + 1] = n -- it is the original of other selected tracks
-        else
-          for i = n - 1, 1, -1 do
-            if by_index[i] and not sel[i] then
-              r = by_index[i]
-              break
-            end
-          end
-          why = r and "track above (no shared audio found)" or nil
-        end
-      end
-    end
-    if r then pairs_[#pairs_ + 1] = { clone = n, ref = r.index, why = why } end
+  local pairs_ = {}
+  local function add(t)
+    local s = score(t, master)
+    local why = s >= 1000 and "same audio, same position" or (s > 0 and "same audio file" or "selected with it")
+    pairs_[#pairs_ + 1] = { clone = t.index, ref = master.index, why = why }
   end
-  return pairs_, refs_only
+  if #order > 1 then
+    for i = 2, #order do add(by_index[order[i]]) end
+  else
+    for _, t in ipairs(tracks) do
+      if t.index ~= master.index and score(t, master) > 0 then add(t) end
+    end
+  end
+  return pairs_, master.index
 end
 
 -- Is a measurement good enough to act on? Returns "ok", "weak" (act, but warn) or a reason not to act.

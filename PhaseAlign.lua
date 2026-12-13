@@ -1,9 +1,9 @@
 -- @description Phase Align: line up a cloned guitar track with its original (timing and polarity), automatically
--- @version 0.2.0
+-- @version 0.3.0
 -- @author teebs-12
 -- @about
---   Duplicate a track, put a different amp or plugin on the copy, select the copy and run Phase Align.
---   It renders both tracks with their FX in the background, works out how far the copy is early or late and
+--   Duplicate a track and put a different amp or plugin on the copy. Select the original (the master) and run
+--   Phase Align: every other track playing the same audio is lined up to it. It renders both tracks with their FX in the background, works out how far the copy is early or late and
 --   whether its polarity is flipped, and fixes that with the copy's track playback offset and polarity button.
 --   Then press play and listen. Use the A/B button to compare with how it was.
 --   Requires REAPER 6.20+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions).
@@ -65,17 +65,18 @@ local function queue(jobs)
 end
 
 local function queue_selection()
-  local jobs, refs, nsel = S.selection_jobs()
+  local jobs, master, nsel = S.selection_jobs()
   if nsel == 0 then
-    set_status("Select the cloned track(s), then click Align.", WARN_COL)
+    set_status("Select the master track, then click Align.", WARN_COL)
     return
   end
+  st.master = master
   if #jobs == 0 then
-    set_status("No track to compare with: select the copy, not the original (or select both).", WARN_COL)
+    set_status("No copies found: no other track plays the same audio. Select the master and the tracks to align " ..
+      "to it together.", WARN_COL)
     return
   end
   queue(jobs)
-  st.refs_only = refs
 end
 
 local function run_pending()
@@ -261,15 +262,17 @@ local function frame()
   local visible, open = ImGui.Begin(ctx, SCRIPT_NAME, true, ImGui.WindowFlags_AlwaysAutoResize)
   if visible then
     ImGui.BeginDisabled(ctx, st.pending ~= nil)
-    if ImGui.Button(ctx, "Align selected tracks") then queue_selection() end
+    if ImGui.Button(ctx, "Align copies to selected track") then queue_selection() end
     ImGui.EndDisabled(ctx)
+    if ImGui.IsItemHovered(ctx) then
+      ImGui.SetTooltip(ctx, "The selected track is the master and is never changed. Every other track playing the " ..
+        "same audio is lined up to it.\nOr select the master plus the tracks you want: the topmost is the master.")
+    end
     ImGui.SameLine(ctx)
     ImGui.TextColored(ctx, st.status_col, st.status)
 
-    if st.refs_only and #st.refs_only > 0 then
-      local names = {}
-      for _, tr in ipairs(st.refs_only) do names[#names + 1] = S.track_label(tr) end
-      ImGui.TextColored(ctx, DIM_COL, "Used as the original (left as it is): " .. table.concat(names, ", "))
+    if st.master and reaper.ValidatePtr(st.master, "MediaTrack*") then
+      ImGui.TextColored(ctx, DIM_COL, "Master (left as it is): " .. S.track_label(st.master))
     end
 
     if #st.results > 0 then

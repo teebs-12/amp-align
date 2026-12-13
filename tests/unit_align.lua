@@ -36,56 +36,46 @@ local function tracks(list)
   return out
 end
 
--- The user's case: track 9 is the original, 10 the clone; other tracks hold other audio.
+-- The user's case: track 9 is the master, 10 the copy; other tracks hold other audio.
 do
   local list = {}
   for i = 1, 12 do list[i] = { item("other" .. i .. ".wav", 0) } end
   list[9] = { item("gtr.wav", 4) }
   list[10] = { item("gtr.wav", 4) }
-  local p, refs = A.plan(tracks(list), { 10 })
-  H.check(#p == 1 and p[1].clone == 10 and p[1].ref == 9, "clone 10 -> reference 9")
+  local p, master = A.plan(tracks(list), { 9 })
+  H.check(master == 9, "selected track 9 is the master")
+  H.check(#p == 1 and p[1].clone == 10 and p[1].ref == 9, "master 9 -> copy 10 aligned to it")
   H.check(p[1] and p[1].why == "same audio, same position", "reason: same audio, same position")
-  H.check(#refs == 0, "no reference-only tracks")
+  -- Selecting the copy instead makes the copy the master (the selected track is never changed).
+  local p2, m2 = A.plan(tracks(list), { 10 })
+  H.check(m2 == 10 and #p2 == 1 and p2[1].clone == 9, "selected 10 -> 9 is aligned to it")
 end
 
--- Original below the clone.
+-- Several copies of the master, above and below, overlapping ones included; other audio left alone.
 do
-  local p = A.plan(tracks({ { item("x.wav", 0) }, { item("gtr.wav", 0) }, { item("gtr.wav", 0) } }), { 2 })
-  H.check(p[1] and p[1].ref == 3, "original below the clone is found")
+  local p = A.plan(tracks({ { item("gtr.wav", 1) }, { item("gtr.wav", 0) }, { item("x.wav", 0) },
+    { item("gtr.wav", 0) }, { item("gtr.wav", 50) } }), { 2 })
+  local got = {}
+  for _, q in ipairs(p) do got[#got + 1] = q.clone end
+  H.check(table.concat(got, ",") == "1,4", "copies of track 2: 1 (overlapping) and 4 (exact), got " .. table.concat(got, ","))
+  H.check(p[2] and p[2].why == "same audio, same position" and p[1].why == "same audio file", "reasons per copy")
 end
 
--- Exact copy beats a merely overlapping one, wherever it is.
+-- Master plus chosen tracks: the topmost selected is the master, the rest are aligned to it, whatever they play.
 do
-  local p = A.plan(tracks({ { item("gtr.wav", 1) }, { item("gtr.wav", 0) }, { item("x.wav", 0) }, { item("gtr.wav", 0) } }), { 4 })
-  H.check(p[1] and p[1].ref == 2, "exact copy preferred over an overlapping one")
+  local p, master = A.plan(tracks({ { item("x.wav", 0) }, { item("gtr.wav", 0) }, { item("gtr.wav", 0) },
+    { item("re-amp.wav", 0) } }), { 4, 2 })
+  H.check(master == 2, "topmost selected is the master")
+  H.check(#p == 1 and p[1].clone == 4 and p[1].ref == 2 and p[1].why == "selected with it",
+    "only the other selected track is aligned (track 3 left alone)")
 end
 
--- Two exact copies: nearest above wins.
+-- No copies anywhere.
 do
-  local p = A.plan(tracks({ { item("gtr.wav", 0) }, { item("gtr.wav", 0) }, { item("gtr.wav", 0) } }), { 3 })
-  H.check(p[1] and p[1].ref == 2, "tie -> nearest above")
-end
-
--- Two clones of one original, both selected: both use the original.
-do
-  local p = A.plan(tracks({ { item("gtr.wav", 0) }, { item("gtr.wav", 0) }, { item("gtr.wav", 0) } }), { 3, 2 })
-  H.check(#p == 2 and p[1].clone == 2 and p[1].ref == 1 and p[2].clone == 3 and p[2].ref == 1,
-    "two selected clones -> the unselected original")
-end
-
--- Original and clone both selected: the topmost is the reference.
-do
-  local p, refs = A.plan(tracks({ { item("x.wav", 0) }, { item("gtr.wav", 0) }, { item("gtr.wav", 0) } }), { 2, 3 })
-  H.check(#p == 1 and p[1].clone == 3 and p[1].ref == 2, "original + clone selected -> topmost is the reference")
-  H.check(#refs == 1 and refs[1] == 2, "track 2 reported as reference only")
-end
-
--- No shared audio anywhere: the track above.
-do
-  local p = A.plan(tracks({ { item("a.wav", 0) }, { item("b.wav", 0) } }), { 2 })
-  H.check(p[1] and p[1].ref == 1 and p[1].why:find("track above") == 1, "fallback: track above")
-  local p2 = A.plan(tracks({ { item("a.wav", 0) }, { item("b.wav", 0) } }), { 1 })
-  H.check(#p2 == 0, "top track with nothing above: no pair")
+  local p, master = A.plan(tracks({ { item("a.wav", 0) }, { item("b.wav", 0) } }), { 1 })
+  H.check(master == 1 and #p == 0, "no copies: nothing to align")
+  local p2, m2 = A.plan(tracks({ { item("a.wav", 0) } }), {})
+  H.check(m2 == nil and #p2 == 0, "nothing selected")
 end
 
 H.done()

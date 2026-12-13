@@ -10,13 +10,16 @@ don't have to nudge milliseconds by ear.
 ## Use
 
 1. Dial in the tone on the copy.
-2. Select the copy. To align several copies to one original, select all the copies.
-3. Run **Phase Align**.
+2. Select the **master**: the original track you want to keep as it is.
+3. Run **Phase Align**. Every other track that plays the same audio is lined up to the master. The master
+   itself is never changed.
+
+   To pick the tracks yourself, select the master plus those tracks. The topmost selected track is the master.
 4. When the window says **Done**, press play and listen.
 
 The window shows what it did, for example:
 
-> Track 10 "Gtr Clone" lined up to Track 9 "Gtr": moved −0.73 ms (−35.0 samples) earlier, polarity flipped. Match 94 %.
+> Track 10 "Gtr Clone" lined up to master Track 9 "Gtr": moved −0.73 ms (−35.0 samples) earlier, polarity flipped. Match 94 %.
 
 | Button | What it does |
 | --- | --- |
@@ -33,8 +36,8 @@ and remembers the answer.
 
 ## How it works
 
-- **Finding the original.** It looks for the track that plays the same audio file at the same position. If
-  several match, it picks the nearest one above. If none match, it uses the track above.
+- **Finding the copies.** It looks for every track that plays the same audio file as the master, the same
+  stretch of it. Each copy has its own row, with a dropdown to line it up to a different track instead.
 - **Rendering.** It renders a few seconds of both tracks with all their FX, faster than real time. By default
   that is the busiest 8 seconds of the copy; if a time selection is set, it uses that instead. It uses REAPER's
   own post-fader stem render, so REAPER's plugin latency compensation is included: it measures what you hear.
