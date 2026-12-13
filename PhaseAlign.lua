@@ -1,5 +1,5 @@
 -- @description Phase Align: line up a cloned guitar track with its original (timing and polarity), automatically
--- @version 0.1.0
+-- @version 0.2.0
 -- @author teebs-12
 -- @about
 --   Duplicate a track, put a different amp or plugin on the copy, select the copy and run Phase Align.
@@ -48,8 +48,12 @@ local st = {
   pending = nil,     -- jobs waiting to run (run one frame later, so the window can say so first)
   wait = 0,
   hearing = "fixed", -- or "orig" (A/B)
-  undo_name = nil,
+  undo_stack = {},   -- this window's own undo points, oldest first: { name = "...", kind = "run" | "rot" }
 }
+
+local function pushed(name, kind)
+  if name and reaper.Undo_CanUndo2(0) == name then st.undo_stack[#st.undo_stack + 1] = { name = name, kind = kind } end
+end
 
 local function set_status(s, col)
   st.status, st.status_col = s, col or DIM_COL
@@ -94,7 +98,8 @@ local function run_pending()
     end
     if not placed then st.results[#st.results + 1] = r end
   end
-  st.undo_name, st.hearing = undo_name, "fixed"
+  pushed(undo_name, "run")
+  st.hearing = "fixed"
   local any_bad = false
   for _, r in ipairs(results) do
     if r.status ~= "done" and r.status ~= "weak" then any_bad = true end
@@ -107,11 +112,7 @@ local function run_pending()
 end
 
 local function set_hearing(which)
-  for _, r in ipairs(st.results) do
-    if r.orig and r.fixed then
-      S.write_fix(S.track_by_guid(r.clone_guid), which == "orig" and r.orig or r.fixed)
-    end
-  end
+  for _, r in ipairs(st.results) do S.hear(r, which) end
   st.hearing = which
   reaper.TrackList_AdjustWindows(false)
   reaper.UpdateArrange()
@@ -119,11 +120,19 @@ end
 
 local function undo()
   local top = reaper.Undo_CanUndo2(0)
-  if st.undo_name and top == st.undo_name then
+  local last = st.undo_stack[#st.undo_stack]
+  if last and top == last.name then
     if st.hearing ~= "fixed" then set_hearing("fixed") end
     reaper.Undo_DoUndo2(0)
-    st.results, st.undo_name = {}, nil
-    set_status("Undone: the tracks are back as they were.", OK_COL)
+    table.remove(st.undo_stack)
+    if last.kind == "run" then
+      st.results = {}
+      st.undo_stack = {}
+      set_status("Undone: the tracks are back as they were.", OK_COL)
+    else
+      for _, r in ipairs(st.results) do S.sync(r) end
+      set_status("Undone: " .. last.name:gsub("^Phase Align: ", ""), OK_COL)
+    end
   else
     set_status("Nothing to undo here: other changes came after Phase Align (use REAPER's undo).", WARN_COL)
   end
@@ -143,6 +152,82 @@ local function ref_combo(i, r)
       end
     end
     ImGui.EndCombo(ctx)
+  end
+end
+
+local function pct(v) return string.format("%d %%", math.floor(v * 100 + 0.5)) end
+
+-- Match vs. slider angle, for the little graph (recomputed only when something it depends on changes).
+local function curve(r, sign)
+  local key = table.concat({ sign, r.rot0, r.shift }, "|")
+  if r.curve_key ~= key then
+    local arr = reaper.new_array(181)
+    for k = 0, 180 do arr[k + 1] = S.predicted(r, -180 + 2 * k, sign) * 100 end
+    r.curve, r.curve_key = arr, key
+  end
+  return r.curve
+end
+
+local function ensure_direction(r)
+  local sign = S.rotator_sign()
+  if sign then return sign end
+  set_status("Checking which way the Phase Rotator turns (one time only)…", WARN_COL)
+  local good, err = S.calibrate(r)
+  pushed("Phase Align: add Phase Rotator", "rot")
+  if not good then
+    set_status("Phase rotation unavailable: " .. tostring(err), ERR_COL)
+    r.rot_error = err
+    return nil
+  end
+  set_status("Phase Rotator checked. Move the slider and listen.", OK_COL)
+  return S.rotator_sign()
+end
+
+local function rotation_row(r)
+  if not r.an or r.rot_error then return end
+  local sign = S.rotator_sign()
+  ImGui.AlignTextToFramePadding(ctx)
+  ImGui.Text(ctx, "  Phase rotation")
+  ImGui.SameLine(ctx)
+  ImGui.SetNextItemWidth(ctx, 200)
+  local changed, v = ImGui.SliderInt(ctx, "##rot", math.floor(r.rot + 0.5), -180, 180, "%d°")
+  if changed then
+    sign = ensure_direction(r)
+    if sign then S.set_rotation(r, v) end
+  end
+  if ImGui.IsItemDeactivatedAfterEdit(ctx) and r.rot_touched then pushed(S.commit_rotation(r), "rot") end
+  if ImGui.IsItemHovered(ctx) then
+    ImGui.SetTooltip(ctx, "Turns the phase of every frequency of this track by the same angle, using REAPER's " ..
+      "Phase Rotator (added to the end of its FX chain).\nCtrl+click to type a value.")
+  end
+  ImGui.SameLine(ctx)
+  if sign then
+    local now = S.predicted(r, r.rot, sign)
+    local was = S.predicted(r, r.rot0, sign)
+    ImGui.TextColored(ctx, now >= was - 0.005 and OK_COL or WARN_COL,
+      string.format("Match %s", pct(now)))
+    ImGui.SameLine(ctx)
+    ImGui.TextColored(ctx, DIM_COL, string.format("(aligned: %s)", pct(was)))
+  else
+    ImGui.TextColored(ctx, DIM_COL, "move it to start")
+  end
+  ImGui.SameLine(ctx)
+  if ImGui.Button(ctx, "Best") then
+    sign = ensure_direction(r)
+    if sign then
+      pushed(S.best_rotation(r, sign), "rot")
+      st.hearing = "fixed"
+      set_status(string.format("Best: %d° (match %s). Press play and listen.", math.floor(r.rot + 0.5),
+        pct(S.predicted(r, r.rot, sign))), OK_COL)
+    end
+  end
+  if ImGui.IsItemHovered(ctx) then
+    ImGui.SetTooltip(ctx, "Set the rotation (and a fine timing touch-up, within 0.5 ms) that matches best")
+  end
+  if sign then
+    ImGui.Text(ctx, "  ")
+    ImGui.SameLine(ctx)
+    ImGui.PlotLines(ctx, "##curve", curve(r, sign), 0, "match from -180° to +180°", -100, 100, 470, 46)
   end
 end
 
@@ -166,6 +251,7 @@ local function result_row(i, r)
     ImGui.TextColored(ctx, ERR_COL, "  Not changed: " .. (r.message or r.status))
   end
   for _, n in ipairs(r.notes or {}) do ImGui.TextColored(ctx, WARN_COL, "  Note: " .. n) end
+  if r.status == "done" or r.status == "weak" then rotation_row(r) end
   if r.range then ImGui.TextColored(ctx, DIM_COL, "  Analysed " .. r.range) end
   ImGui.PopID(ctx)
 end

@@ -98,6 +98,25 @@ function H.delay(buf, d)
   return out
 end
 
+-- buf with the phase of every frequency rotated by deg (positive frequencies advanced by deg).
+function H.rotate(buf, deg)
+  local n = #buf
+  local re, im = {}, {}
+  for i = 1, n do re[i], im[i] = buf[i], 0 end
+  FFT.fft(re, im, n)
+  local p = math.rad(deg)
+  for k = 1, n - 1 do
+    local a = (k < n // 2) and p or ((k > n // 2) and -p or 0)
+    local c, s = math.cos(a), math.sin(a)
+    local r, i = re[k + 1], im[k + 1]
+    re[k + 1], im[k + 1] = r * c - i * s, r * s + i * c
+  end
+  FFT.fft(re, im, n, true)
+  local out = {}
+  for i = 1, n do out[i] = re[i] / n end
+  return out
+end
+
 function H.scale(buf, g)
   local out = {}
   for i = 1, #buf do out[i] = buf[i] * g end

@@ -330,6 +330,169 @@ function S.write_fix(tr, f)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
+-- REAPER's stock Phase Rotator (JS: utility/phase_adjust) on the clone
+
+function S.find_rotator(tr)
+  for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    local ok, ident = reaper.TrackFX_GetNamedConfigParm(tr, i, "fx_ident")
+    if ok and ident:find("phase_adjust", 1, true) then return i end
+    local _, name = reaper.TrackFX_GetFXName(tr, i, "")
+    if name:find("Phase Rotator", 1, true) then return i end
+  end
+end
+
+-- The rotation in effect (slider degrees; 0 when there is none or it is bypassed), the FX index, enabled.
+function S.rotator_state(tr)
+  local fx = S.find_rotator(tr)
+  if not fx then return 0, nil, false end
+  local on = reaper.TrackFX_GetEnabled(tr, fx)
+  local v = reaper.TrackFX_GetParam(tr, fx, 0)
+  return on and v or 0, fx, on, v
+end
+
+local function add_rotator(tr)
+  for _, name in ipairs({ "JS:utility/phase_adjust", "JS: Phase Rotator" }) do
+    local fx = reaper.TrackFX_AddByName(tr, name, false, -1)
+    if fx and fx >= 0 then
+      reaper.TrackFX_SetParam(tr, fx, 0, 0)
+      return fx
+    end
+  end
+end
+
+-- +1 or -1: which way the Phase Rotator's slider turns the phase, in the terms of xcorr's model. nil = unknown.
+function S.rotator_sign()
+  local v = tonumber(reaper.GetExtState(EXT, "rot_sign"))
+  if v == 1 or v == -1 then return v end
+end
+
+-- Find the Phase Rotator's direction once: render the clone with it turned 90 degrees further and see which
+-- way the correlation turned. Leaves the rotator on the clone (it is about to be used). Returns true or nil, why.
+function S.calibrate(r)
+  local clone = S.track_by_guid(r.clone_guid)
+  if not clone then return nil, "the track is gone" end
+  local st = save_state()
+  reaper.Undo_BeginBlock2(0)
+  reaper.PreventUIRefresh(1)
+  unsolo_all(st)
+  local ok, res, why = pcall(function()
+    local fx = S.find_rotator(clone)
+    if not fx then
+      fx = add_rotator(clone)
+      if not fx then return nil, "REAPER's Phase Rotator (JS: utility/phase_adjust) could not be added" end
+      r.rot_added = true
+    end
+    reaper.TrackFX_SetEnabled(clone, fx, true)
+    local cur = reaper.TrackFX_GetParam(clone, fx, 0)
+    local test = cur + 90
+    if test > 180 then test = test - 360 end
+    reaper.TrackFX_SetParam(clone, fx, 0, test)
+    local audio, err = S.render(clone, r.t0, r.t1)
+    reaper.TrackFX_SetParam(clone, fx, 0, cur)
+    if not audio then return nil, "render failed: " .. tostring(err) end
+    local m = X.measure(r.ref_audio, audio, r.srate)
+    if not m then return nil, "the test render was silent" end
+    local an1 = X.analytic(m.spectrum, r.an.K)
+    local l = X.envelope_peak(r.an, r.shift, 24)
+    local d = (X.angle(an1, l) - X.angle(r.an, l) + 540) % 360 - 180
+    if math.abs(math.abs(d) - 90) > 45 then
+      return nil, string.format("the Phase Rotator turned the phase by %.0f degrees instead of 90 " ..
+        "(is its latency compensated?)", d)
+    end
+    reaper.SetExtState(EXT, "rot_sign", d > 0 and "1" or "-1", true)
+    return true
+  end)
+  restore_state(st)
+  reaper.PreventUIRefresh(-1)
+  reaper.Undo_EndBlock2(0, "Phase Align: add Phase Rotator", -1)
+  if not ok then return nil, tostring(res) end
+  return res, why
+end
+
+-- Turn the clone's Phase Rotator to v degrees (adds it if needed). No undo point: see commit_rotation.
+function S.set_rotation(r, v)
+  local clone = S.track_by_guid(r.clone_guid)
+  if not clone then return end
+  local fx = S.find_rotator(clone)
+  if not fx then
+    fx = add_rotator(clone)
+    if not fx then return end
+    r.rot_added = true
+  end
+  reaper.TrackFX_SetEnabled(clone, fx, true)
+  reaper.TrackFX_SetParam(clone, fx, 0, v)
+  r.rot = v
+  r.rot_touched = true
+end
+
+function S.commit_rotation(r)
+  local name = string.format("Phase Align: Phase Rotator on %s at %d°", r.clone_label, math.floor(r.rot + 0.5))
+  reaper.Undo_OnStateChangeEx2(0, name, -1, -1)
+  return name
+end
+
+-- The rotation (slider degrees) and timing that match best; applies both. Returns the undo name.
+function S.best_rotation(r, sign)
+  local clone = S.track_by_guid(r.clone_guid)
+  if not clone then return end
+  local phi, l = X.best_rotation(r.an, r.shift, math.floor(0.0005 * r.srate + 0.5))
+  local v = r.rot0 + phi / sign
+  while v > 180 do v = v - 360 end
+  while v < -180 do v = v + 360 end
+  reaper.Undo_BeginBlock2(0)
+  S.set_rotation(r, v)
+  local f = S.read_fix(clone)
+  local cur = A.effective_offset(f.offset, f.flag, r.srate)
+  reaper.SetMediaTrackInfo_Value(clone, "D_PLAY_OFFSET", A.new_offset(cur, l - r.shift, r.srate))
+  reaper.SetMediaTrackInfo_Value(clone, "I_PLAY_OFFSET_FLAG", A.active_flag(f.flag))
+  r.change_s = (r.change_s or 0) - (l - r.shift) / r.srate
+  r.shift = l
+  r.fixed = S.read_fix(clone)
+  local name = string.format("Phase Align: best phase rotation on %s (%d°)", r.clone_label, math.floor(v + 0.5))
+  reaper.Undo_EndBlock2(0, name, -1)
+  reaper.TrackList_AdjustWindows(false)
+  return name
+end
+
+-- After an undo: read back the rotation and timing actually in effect on the clone.
+function S.sync(r)
+  local clone = S.track_by_guid(r.clone_guid)
+  if not (clone and r.an) then return end
+  r.rot = S.rotator_state(clone)
+  local f = S.read_fix(clone)
+  r.shift = (r.off_an - A.effective_offset(f.offset, f.flag, r.srate)) * r.srate
+  r.change_s = r.change_an - r.shift / r.srate
+  r.fixed = f
+end
+
+-- Predicted match (-1..1) with the rotator at v degrees, or nil while the direction is unknown.
+function S.predicted(r, v, sign)
+  if not (r.an and sign) then return nil end
+  return X.rotated(r.an, sign * (v - r.rot0), r.shift)
+end
+
+-- A/B: "orig" = as before Phase Align, "fixed" = with its corrections.
+function S.hear(r, which)
+  local clone = S.track_by_guid(r.clone_guid)
+  if not (clone and r.orig and r.fixed) then return end
+  S.write_fix(clone, which == "orig" and r.orig or r.fixed)
+  local fx = S.find_rotator(clone)
+  if fx and r.rot_touched then
+    if which == "orig" then
+      if r.rot_added then
+        reaper.TrackFX_SetEnabled(clone, fx, false)
+      elseif r.rot_start then
+        reaper.TrackFX_SetEnabled(clone, fx, r.rot_start.on)
+        reaper.TrackFX_SetParam(clone, fx, 0, r.rot_start.v)
+      end
+    else
+      reaper.TrackFX_SetEnabled(clone, fx, true)
+      reaper.TrackFX_SetParam(clone, fx, 0, r.rot)
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
 -- Aligning
 
 local function align_one(job, cache)
@@ -418,6 +581,15 @@ local function align_one(job, cache)
   r.fixed = S.read_fix(clone)
   r.change_s = A.effective_offset(r.fixed.offset, r.fixed.flag, srate) - orig_s
   r.flipped = flipped
+  -- What the phase-rotation slider needs: the last measurement (made with the corrections in place).
+  if r.measure and r.measure.spectrum and not r.status then
+    r.an = X.analytic(r.measure.spectrum, math.floor(0.002 * srate + 0.5))
+    r.ref_audio, r.t0, r.t1, r.shift = ref_audio, t0, t1, 0
+    r.off_an, r.change_an = A.effective_offset(r.fixed.offset, r.fixed.flag, srate), r.change_s
+    local in_effect, fx, on, v = S.rotator_state(clone)
+    r.rot0, r.rot = in_effect, in_effect
+    if fx then r.rot_start = { on = on, v = v } end
+  end
   if not r.status then
     r.status = A.verdict(r.first) == "weak" and "weak" or "done"
   end

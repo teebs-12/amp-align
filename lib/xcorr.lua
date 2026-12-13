@@ -26,8 +26,18 @@ end
 --   match      0..1: how alike the two are once lined up (normalised correlation at the peak)
 --   confidence 0..1: 1 - (next-highest peak / highest peak)
 --   windows    how many windows had signal
+--   spectrum   the averaged cross-spectrum (for X.analytic)
 -- or nil and a reason: "too_short", "silent".
 function X.measure(ref, sig, srate, opts)
+  local spec, why = X.cross_spectrum(ref, sig, srate, opts)
+  if not spec then return nil, why end
+  local m = X.from_spectrum(spec, srate, opts)
+  m.spectrum = spec
+  return m
+end
+
+-- The averaged cross-spectrum conj(REF) * SIG over windows with signal, and what is needed to normalise it.
+function X.cross_spectrum(ref, sig, srate, opts)
   local len = math.min(#ref, #sig)
   local L = math.floor(opt(opts, "max_lag_ms") * srate / 1000 + 0.5)
   local N = 16384
@@ -96,6 +106,11 @@ function X.measure(ref, sig, srate, opts)
       end
     end
   end
+  return { re = Sre, im = Sim, N = N, L = L, norm = math.sqrt(sumEx * sumEy), windows = used }
+end
+
+function X.from_spectrum(spec, srate, opts)
+  local Sre, Sim, N, L, used = spec.re, spec.im, spec.N, spec.L, spec.windows
 
   -- Plain correlation (for polarity, match and the fine position) and a partly whitened one (for picking the
   -- peak: whitening narrows it and keeps strong low notes from making neighbouring periods look as good).
@@ -142,7 +157,7 @@ function X.measure(ref, sig, srate, opts)
   local delta = 0
   if den < 0 then delta = math.max(-0.5, math.min(0.5, 0.5 * (y0 - y2) / den)) end
   local lag = pk + delta
-  local norm = math.sqrt(sumEx * sumEy)
+  local norm = spec.norm
   local match = norm > 0 and math.min(1, math.abs(at(pr, pk)) / N / norm) or 0
   if math.abs(pk) >= L - 1 then confidence = 0 end -- the peak sits at the edge of the range: not a real answer
 
@@ -154,6 +169,88 @@ function X.measure(ref, sig, srate, opts)
     confidence = confidence,
     windows = used,
   }
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Phase rotation (the same phase shift at every frequency, as REAPER's Phase Rotator does)
+
+-- Analytic cross-correlation c(l) = sum ref[n] * sig_a[n + l] with sig_a = sig + i * Hilbert(sig), for
+-- l = -K..K, normalised so that the real part is the match figure. With sig's phase rotated by phi and sig
+-- played l samples earlier, the two tracks correlate as Re(e^(i*phi) * c(l)).
+function X.analytic(spec, max_lag)
+  local N = spec.N
+  local K = math.min(spec.L, max_lag or spec.L)
+  local re, im = {}, {}
+  local half = N // 2
+  for k = 1, N do
+    local f = k - 1
+    local g = (f == 0 or f == half) and 1 or (f < half and 2 or 0)
+    re[k], im[k] = spec.re[k] * g, spec.im[k] * g
+  end
+  FFT.fft(re, im, N, true)
+  local s = 1 / (N * (spec.norm > 0 and spec.norm or 1))
+  local cre, cim = {}, {}
+  for l = -K, K do
+    local idx = l % N + 1
+    cre[l + K + 1], cim[l + K + 1] = re[idx] * s, im[idx] * s
+  end
+  return { re = cre, im = cim, K = K }
+end
+
+local function catmull(p0, p1, p2, p3, t)
+  return p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)))
+end
+
+-- c(l) at a fractional lag: real and imaginary parts.
+function X.c_at(an, l)
+  local K = an.K
+  local i0 = math.floor(l)
+  local t = l - i0
+  local function idx(i) return math.max(-K, math.min(K, i)) + K + 1 end
+  local a, b, c, d = idx(i0 - 1), idx(i0), idx(i0 + 1), idx(i0 + 2)
+  return catmull(an.re[a], an.re[b], an.re[c], an.re[d], t), catmull(an.im[a], an.im[b], an.im[c], an.im[d], t)
+end
+
+-- Match (-1..1) with sig rotated by phi_deg and played l samples earlier.
+function X.rotated(an, phi_deg, l)
+  local cr, ci = X.c_at(an, l)
+  local p = math.rad(phi_deg)
+  return math.cos(p) * cr - math.sin(p) * ci
+end
+
+-- Angle of c(l) in degrees: how far sig's phase is rotated against ref at that lag.
+function X.angle(an, l)
+  local cr, ci = X.c_at(an, l)
+  return math.deg(math.atan(ci, cr))
+end
+
+-- Lag with the strongest |c| within ±max_shift samples of `around`, refined to a fraction of a sample.
+function X.envelope_peak(an, around, max_shift)
+  local lo = math.max(-an.K + 1, math.floor(around - max_shift))
+  local hi = math.min(an.K - 1, math.ceil(around + max_shift))
+  local function mag(l)
+    local cr, ci = X.c_at(an, l)
+    return math.sqrt(cr * cr + ci * ci)
+  end
+  local bl, bv = around, -1
+  for l = lo, hi do
+    local v = mag(l)
+    if v > bv then bl, bv = l, v end
+  end
+  local y0, y1, y2 = mag(bl - 1), bv, mag(bl + 1)
+  local den = y0 - 2 * y1 + y2
+  if den < 0 then bl = bl + math.max(-0.5, math.min(0.5, 0.5 * (y0 - y2) / den)) end
+  return bl
+end
+
+-- Best whole-degree rotation (-180..179) and lag within ±max_shift samples of `around`.
+-- Returns phi_deg, lag, match.
+function X.best_rotation(an, around, max_shift)
+  local l = X.envelope_peak(an, around, max_shift)
+  local phi = math.floor(-X.angle(an, l) + 0.5)
+  if phi >= 180 then phi = phi - 360 end
+  if phi < -180 then phi = phi + 360 end
+  return phi, l, X.rotated(an, phi, l)
 end
 
 return X

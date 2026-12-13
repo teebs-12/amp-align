@@ -74,6 +74,42 @@ do
   H.check(m4 == nil and why4 == "too_short", "short input: reported as too short")
 end
 
+-- Phase rotation: predict the match at any rotation from one measurement, and find the best one.
+do
+  local function rot_case(name, sig, want_angle, want_lag)
+    local m = X.measure(ref, sig, SR)
+    H.check(m ~= nil, name .. ": measured")
+    if not m then return end
+    local an = X.analytic(m.spectrum, 480)
+    local da = (X.angle(an, want_lag) - want_angle + 540) % 360 - 180
+    H.near(da, 0, 2, name .. ": angle of c at the true lag (difference, wrapped)")
+    local phi, lag, v = X.best_rotation(an, 0, 24)
+    local want_phi = -want_angle
+    if want_phi >= 180 then want_phi = want_phi - 360 end
+    if want_phi < -180 then want_phi = want_phi + 360 end
+    H.near(phi, want_phi, 1.01, name .. ": best rotation undoes it")
+    H.near(lag, want_lag, 0.15, name .. ": best lag")
+    H.check(v > 0.98, string.format("%s: match after the best rotation %.3f", name, v))
+    -- Prediction vs. the real thing: rotate the clone by 30 degrees for real and measure.
+    local m2 = X.measure(ref, H.rotate(sig, 30), SR)
+    local real = X.rotated(X.analytic(m2.spectrum, 480), 0, want_lag)
+    H.near(X.rotated(an, 30, want_lag), real, 0.01, name .. ": predicted match at +30 deg")
+    io.write(string.format("  %-34s angle %7.2f  best %4d deg at lag %6.3f  match %.3f\n",
+      name, X.angle(an, want_lag), phi, lag, v))
+  end
+  rot_case("rotated 40 deg", H.rotate(ref, 40), 40, 0)
+  rot_case("rotated -120 deg, late 3.3", H.delay(H.rotate(ref, -120), 3.3), -120, 3.3)
+  rot_case("rotated 180 deg (= inverted)", H.scale(ref, -1), 180, 0)
+  -- Darker tone: the best rotation must beat no rotation.
+  local dark = H.lowpass(ref, 1500, SR)
+  local m = X.measure(ref, dark, SR)
+  local an = X.analytic(m.spectrum, 480)
+  local phi, lag, v = X.best_rotation(an, 0, 24)
+  H.check(v >= X.rotated(an, 0, 0) - 1e-9, "darker tone: best rotation is at least as good as none")
+  io.write(string.format("  %-34s none %.3f  best %4d deg at lag %6.3f  match %.3f\n",
+    "darker tone", X.rotated(an, 0, 0), phi, lag, v))
+end
+
 -- 96 kHz: bigger FFT for the same ±50 ms.
 do
   local r96 = H.guitar(96000, 1 << 19, 5)

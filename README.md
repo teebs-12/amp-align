@@ -24,6 +24,12 @@ The window shows what it did, for example:
 | **Re-align** | Measures again, for example after changing the tone. |
 | **Undo** | Puts everything back. REAPER's own undo works too: each run is one undo point. |
 | Reference dropdown | Pick a different original if the guess was wrong. |
+| **Phase rotation** slider | Turns the phase of every frequency of the copy by the same angle, using REAPER's stock Phase Rotator (added to the end of the copy's FX chain on first use). The match % next to it updates live as you drag, and the curve underneath shows the match over the whole −180°…+180° range. |
+| **Best** | Sets the rotation, plus a fine timing touch-up within 0.5 ms, that matches best. |
+
+The live readout is calculated from the renders Phase Align already made, so dragging needs no new render.
+The first time you ever use the slider, Phase Align renders once to check which way the Phase Rotator turns,
+and remembers the answer.
 
 ## How it works
 
