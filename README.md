@@ -29,7 +29,6 @@ The window shows what it did, for example:
 | **Hearing: corrected / original** | A/B: switches between the corrected and the original settings. Whatever you hear when you close the window is what stays. |
 | **Re-align** | Measures again, for example after changing the tone. |
 | **Undo** | Puts everything back. REAPER's own undo works too: each run is one undo point. |
-| Reference dropdown | Pick a different original if the guess was wrong. |
 | **Phase rotation** slider | Turns the phase of every frequency of the copy by the same angle, using REAPER's stock Phase Rotator (added to the end of the copy's FX chain on first use). The match % next to it updates live as you drag, and the curve underneath shows the match over the whole −180°…+180° range. |
 | **Best** | Sets the rotation, plus a fine timing touch-up within 0.5 ms, that matches best. |
 
@@ -61,14 +60,26 @@ correction, which is what plugins with a "spectral" mode do.
 
 ## Install
 
-Requires REAPER 6.20 or later (track playback offset) and ReaImGui 0.10 or later (ReaPack → ReaTeam Extensions).
+Requires REAPER 6.20 or later (track playback offset) and ReaImGui 0.10 or later.
 
-```sh
-tools/install_local.sh
-```
+**With [ReaPack](https://reapack.com)** (later updates arrive with Extensions → ReaPack → Synchronize packages):
 
-Then, in REAPER: **Actions → Show action list → New action… → Load ReaScript…**, and pick
-`Scripts/PhaseAlign/PhaseAlign.lua`. Give it a shortcut or a toolbar button if you like.
+1. **Extensions → ReaPack → Import repositories…**, paste
+   `https://github.com/teebs-12/phase-align/raw/main/index.xml` and click OK.
+2. **Extensions → ReaPack → Browse packages**: install **ReaImGui** (if you don't have it yet) and
+   **Phase Align**, then click Apply. Restart REAPER if ReaImGui was new.
+3. Run **"Script: PhaseAlign.lua"** from the action list (type `phasealign` in its filter). Give it a shortcut
+   or a toolbar button if you like.
+
+**By hand:** copy `PhaseAlign.lua` and the `lib` folder to a folder in REAPER's `Scripts` folder (on macOS
+`~/Library/Application Support/REAPER/Scripts/`, on Windows `%APPDATA%\REAPER\Scripts\`). On the Mac that runs
+REAPER, `tools/install_local.sh` does this. Then **Actions → Show action list → New action… → Load ReaScript…**
+and pick `PhaseAlign.lua`.
+
+## Releasing (for the maintainer)
+
+Raise `@version` (and `@changelog`) in the header of `PhaseAlign.lua`, commit and push, then run
+`python3 -I tools/make_index.py` and commit and push `index.xml`.
 
 ## Tests
 

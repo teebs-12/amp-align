@@ -1,12 +1,20 @@
--- @description Phase Align: line up a cloned guitar track with its original (timing and polarity), automatically
+-- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
 -- @version 0.4.0
 -- @author teebs-12
+-- @link https://github.com/teebs-12/phase-align
+-- @changelog
+--   First ReaPack release. Select the master track and run Phase Align, then pick the track to line up to it.
+--   - Timing and polarity measured from background renders of both tracks (FX included), fixed with the copy's
+--     track playback offset and polarity button, then checked with a second render.
+--   - Phase rotation slider (REAPER's stock Phase Rotator) with a live match readout and a Best button.
+--   - A/B, Undo and Re-align.
 -- @about
 --   Duplicate a track and put a different amp or plugin on the copy. Select the original (the master) and run
---   Phase Align, then pick the track to line up to it (the one under the master is offered first). It renders both tracks with their FX in the background, works out how far the copy is early or late and
---   whether its polarity is flipped, and fixes that with the copy's track playback offset and polarity button.
---   Then press play and listen. Use the A/B button to compare with how it was.
---   Requires REAPER 6.20+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions).
+--   Phase Align, then pick the track to line up to it (the one under the master is offered first). It renders
+--   both tracks with their FX in the background, works out how far the copy is early or late and whether its
+--   polarity is flipped, and fixes that with the copy's track playback offset and polarity button. A phase
+--   rotation slider shows the match live while you drag. Then press play and listen; the A/B button compares
+--   with how it was. Requires REAPER 6.20+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions).
 -- @provides
 --   [nomain] lib/*.lua
 
