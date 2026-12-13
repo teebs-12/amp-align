@@ -11,11 +11,14 @@ don't have to nudge milliseconds by ear.
 
 1. Dial in the tone on the copy.
 2. Select the **master**: the original track you want to keep as it is.
-3. Run **Phase Align**. Every other track that plays the same audio is lined up to the master. The master
-   itself is never changed.
+3. Run **Phase Align**. The window shows the master on the left. On the right is a menu of tracks to line up
+   to it. The track directly under the master is always the first entry and is already chosen; tracks that play
+   the same audio are marked "(same audio)". Nothing is measured yet.
+4. Pick the track from the menu, or click **Align** for the one already shown. Phase Align measures it and
+   fixes it. Pick further tracks to line up more copies to the same master.
+5. When the window says **Done**, press play and listen.
 
-   To pick the tracks yourself, select the master plus those tracks. The topmost selected track is the master.
-4. When the window says **Done**, press play and listen.
+**Use selected track** makes the track currently selected in REAPER the master.
 
 The window shows what it did, for example:
 
@@ -36,8 +39,6 @@ and remembers the answer.
 
 ## How it works
 
-- **Finding the copies.** It looks for every track that plays the same audio file as the master, the same
-  stretch of it. Each copy has its own row, with a dropdown to line it up to a different track instead.
 - **Rendering.** It renders a few seconds of both tracks with all their FX, faster than real time. By default
   that is the busiest 8 seconds of the copy; if a time selection is set, it uses that instead. It uses REAPER's
   own post-fader stem render, so REAPER's plugin latency compensation is included: it measures what you hear.

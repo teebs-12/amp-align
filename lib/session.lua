@@ -67,19 +67,16 @@ function S.describe_tracks()
   return out
 end
 
--- Jobs for the selection: { clone = MediaTrack, ref = MediaTrack, why = "..." }, the master track (the topmost
--- selected one, never changed) and how many tracks were selected.
-function S.selection_jobs()
-  local selected = {}
-  for i = 0, reaper.CountSelectedTracks(0) - 1 do
-    selected[#selected + 1] = S.track_number(reaper.GetSelectedTrack(0, i))
+-- GUIDs of the tracks that play the same audio as `master` (same file, overlapping in time).
+function S.same_audio_set(master)
+  local tracks = S.describe_tracks()
+  local mi = S.track_number(master)
+  local m, set = tracks[mi], {}
+  if not m then return set end
+  for _, t in ipairs(tracks) do
+    if t.index ~= mi and A.score(t, m) > 0 then set[reaper.GetTrackGUID(reaper.GetTrack(0, t.index - 1))] = true end
   end
-  local plan, master = A.plan(S.describe_tracks(), selected)
-  local jobs = {}
-  for _, p in ipairs(plan) do
-    jobs[#jobs + 1] = { clone = reaper.GetTrack(0, p.clone - 1), ref = reaper.GetTrack(0, p.ref - 1), why = p.why }
-  end
-  return jobs, master and reaper.GetTrack(0, master - 1), #selected
+  return set
 end
 
 -- ---------------------------------------------------------------------------------------------------------------

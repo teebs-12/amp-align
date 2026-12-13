@@ -46,6 +46,8 @@ local function score(c, t)
   return s
 end
 
+A.score = score
+
 -- tracks: array of { index = 1-based track number, items = { {file, pos, len, offs}, ... } }
 -- selected: array of track numbers the user selected.
 -- The topmost selected track is the master: it is never changed.

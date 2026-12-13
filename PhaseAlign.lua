@@ -1,9 +1,9 @@
 -- @description Phase Align: line up a cloned guitar track with its original (timing and polarity), automatically
--- @version 0.3.0
+-- @version 0.4.0
 -- @author teebs-12
 -- @about
 --   Duplicate a track and put a different amp or plugin on the copy. Select the original (the master) and run
---   Phase Align: every other track playing the same audio is lined up to it. It renders both tracks with their FX in the background, works out how far the copy is early or late and
+--   Phase Align, then pick the track to line up to it (the one under the master is offered first). It renders both tracks with their FX in the background, works out how far the copy is early or late and
 --   whether its polarity is flipped, and fixes that with the copy's track playback offset and polarity button.
 --   Then press play and listen. Use the A/B button to compare with how it was.
 --   Requires REAPER 6.20+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions).
@@ -64,19 +64,52 @@ local function queue(jobs)
   set_status("Rendering and measuring… (REAPER may show a render window)", WARN_COL)
 end
 
-local function queue_selection()
-  local jobs, master, nsel = S.selection_jobs()
-  if nsel == 0 then
-    set_status("Select the master track, then click Align.", WARN_COL)
+local function valid(tr) return tr and reaper.ValidatePtr(tr, "MediaTrack*") end
+
+-- The track directly under the master (or, for the last track, the one above it).
+local function track_below(master)
+  local n = S.track_number(master)
+  return reaper.GetTrack(0, n) or (n > 1 and reaper.GetTrack(0, n - 2)) or nil
+end
+
+-- Menu entries: the track under the master first, then every other track in order.
+local function refresh_candidates()
+  st.cands = {}
+  if not valid(st.master) then return end
+  local same = S.same_audio_set(st.master)
+  local below = track_below(st.master)
+  local function add(tr)
+    local tag = same[reaper.GetTrackGUID(tr)] and "   (same audio)" or ""
+    st.cands[#st.cands + 1] = { tr = tr, label = S.track_label(tr) .. tag }
+  end
+  if below then add(below) end
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    if tr ~= st.master and tr ~= below then add(tr) end
+  end
+end
+
+-- The master is the track Phase Align was launched from (the selected one); "Use selected track" re-reads it.
+local function pick_master()
+  local tr = reaper.GetSelectedTrack(0, 0)
+  if not tr then
+    st.master, st.target = nil, nil
+    set_status("Select the master track in REAPER, then click \"Use selected track\".", WARN_COL)
     return
   end
-  st.master = master
-  if #jobs == 0 then
-    set_status("No copies found: no other track plays the same audio. Select the master and the tracks to align " ..
-      "to it together.", WARN_COL)
-    return
+  st.master, st.target = tr, track_below(tr)
+  refresh_candidates()
+  if st.target then
+    set_status("Pick the track to line up from the menu, or click Align for the one shown.", DIM_COL)
+  else
+    set_status("There is no other track to line up.", WARN_COL)
   end
-  queue(jobs)
+end
+
+local function align_target()
+  if valid(st.master) and valid(st.target) and st.target ~= st.master then
+    queue({ { clone = st.target, ref = st.master, why = "chosen by you" } })
+  end
 end
 
 local function run_pending()
@@ -136,23 +169,6 @@ local function undo()
     end
   else
     set_status("Nothing to undo here: other changes came after Phase Align (use REAPER's undo).", WARN_COL)
-  end
-end
-
-local function ref_combo(i, r)
-  ImGui.SetNextItemWidth(ctx, 260)
-  if ImGui.BeginCombo(ctx, "##ref" .. i, r.ref_label, ImGui.ComboFlags_HeightLarge) then
-    local clone = S.track_by_guid(r.clone_guid)
-    for t = 0, reaper.CountTracks(0) - 1 do
-      local tr = reaper.GetTrack(0, t)
-      if tr ~= clone then
-        local g = reaper.GetTrackGUID(tr)
-        if ImGui.Selectable(ctx, S.track_label(tr) .. "##" .. g, g == r.ref_guid) and g ~= r.ref_guid and clone then
-          queue({ { clone = clone, ref = tr, why = "chosen by you" } })
-        end
-      end
-    end
-    ImGui.EndCombo(ctx)
   end
 end
 
@@ -236,10 +252,7 @@ local function result_row(i, r)
   ImGui.PushID(ctx, i)
   ImGui.Text(ctx, r.clone_label)
   ImGui.SameLine(ctx)
-  ImGui.TextColored(ctx, DIM_COL, "lined up to")
-  ImGui.SameLine(ctx)
-  ref_combo(i, r)
-  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Reference: " .. (r.why or "")) end
+  ImGui.TextColored(ctx, DIM_COL, "lined up to master " .. r.ref_label)
 
   if r.status == "done" or r.status == "weak" then
     local line = A.describe(r.change_s, r.flipped, r.srate)
@@ -262,18 +275,38 @@ local function frame()
   local visible, open = ImGui.Begin(ctx, SCRIPT_NAME, true, ImGui.WindowFlags_AlwaysAutoResize)
   if visible then
     ImGui.BeginDisabled(ctx, st.pending ~= nil)
-    if ImGui.Button(ctx, "Align copies to selected track") then queue_selection() end
-    ImGui.EndDisabled(ctx)
-    if ImGui.IsItemHovered(ctx) then
-      ImGui.SetTooltip(ctx, "The selected track is the master and is never changed. Every other track playing the " ..
-        "same audio is lined up to it.\nOr select the master plus the tracks you want: the topmost is the master.")
+    ImGui.AlignTextToFramePadding(ctx)
+    if valid(st.master) then
+      ImGui.Text(ctx, "Master: " .. S.track_label(st.master))
+      if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "The track Phase Align was launched from. It is never changed.") end
+    else
+      ImGui.TextColored(ctx, WARN_COL, "Master: none")
     end
     ImGui.SameLine(ctx)
-    ImGui.TextColored(ctx, st.status_col, st.status)
-
-    if st.master and reaper.ValidatePtr(st.master, "MediaTrack*") then
-      ImGui.TextColored(ctx, DIM_COL, "Master (left as it is): " .. S.track_label(st.master))
+    ImGui.TextColored(ctx, DIM_COL, "  line up:")
+    ImGui.SameLine(ctx)
+    ImGui.SetNextItemWidth(ctx, 300)
+    if not valid(st.target) then st.target = nil end
+    if ImGui.BeginCombo(ctx, "##target", st.target and S.track_label(st.target) or "choose a track",
+        ImGui.ComboFlags_HeightLarge) then
+      if ImGui.IsWindowAppearing(ctx) then refresh_candidates() end
+      for i, c in ipairs(st.cands or {}) do
+        if valid(c.tr) and ImGui.Selectable(ctx, c.label .. "##" .. i, c.tr == st.target) then
+          st.target = c.tr
+          align_target()
+        end
+      end
+      ImGui.EndCombo(ctx)
     end
+    ImGui.SameLine(ctx)
+    ImGui.BeginDisabled(ctx, not (valid(st.master) and st.target))
+    if ImGui.Button(ctx, "Align") then align_target() end
+    ImGui.EndDisabled(ctx)
+    ImGui.SameLine(ctx)
+    if ImGui.Button(ctx, "Use selected track") then pick_master() end
+    if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Make the track selected in REAPER the master") end
+    ImGui.EndDisabled(ctx)
+    ImGui.TextColored(ctx, st.status_col, st.status)
 
     if #st.results > 0 then
       ImGui.Separator(ctx)
@@ -323,5 +356,5 @@ local function loop()
   if open then reaper.defer(loop) end
 end
 
-queue_selection()
+pick_master()
 reaper.defer(loop)
