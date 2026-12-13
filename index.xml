@@ -1,0 +1,27 @@
+<?xml version='1.0' encoding='utf-8'?>
+<index version="1" name="teebs-12 Phase Align" commit="f3cc9954b0d2eb713cc06d96dde6a5f91736adfa">
+  <category name="Audio">
+    <reapack name="PhaseAlign.lua" type="script" desc="Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase">
+      <metadata>
+        <description>{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}\f0\fs20
+Duplicate a track and put a different amp or plugin on the copy. Select the original (the master) and run Phase Align, then pick the track to line up to it (the one under the master is offered first). It renders both tracks with their FX in the background, works out how far the copy is early or late and whether its polarity is flipped, and fixes that with the copy's track playback offset and polarity button. A phase rotation slider shows the match live while you drag. Then press play and listen; the A/B button compares with how it was. Requires REAPER 6.20+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions).
+}</description>
+        <link rel="website">https://github.com/teebs-12/phase-align</link>
+      </metadata>
+      <version name="0.4.0" author="teebs-12" time="2026-12-13T05:45:33Z">
+        <source file="PhaseAlign.lua" hash="12201bb82b5b17decedd63090bbef4424fd2f852ba2ae521bebf7e4424c51b817caa" main="main">https://github.com/teebs-12/phase-align/raw/f3cc9954b0d2eb713cc06d96dde6a5f91736adfa/PhaseAlign.lua</source>
+        <source file="lib/align.lua" hash="1220f3c21e85c6749d585afd3c71f0ba21593a8426e5cdf62b4f091ed6c5b1a5b750">https://github.com/teebs-12/phase-align/raw/f3cc9954b0d2eb713cc06d96dde6a5f91736adfa/lib/align.lua</source>
+        <source file="lib/fft.lua" hash="1220be8c683a1f56e0196080a376e4330aa0e3fa1dfa95559370f638327dc5a262fe">https://github.com/teebs-12/phase-align/raw/f3cc9954b0d2eb713cc06d96dde6a5f91736adfa/lib/fft.lua</source>
+        <source file="lib/session.lua" hash="12204b3cc24b41550f9f717eed95e1a4393cb6dd47cdf3b7412db952b78385e06856">https://github.com/teebs-12/phase-align/raw/f3cc9954b0d2eb713cc06d96dde6a5f91736adfa/lib/session.lua</source>
+        <source file="lib/xcorr.lua" hash="1220ece8eda714bc92fbbf4c58fa921bac9ca41155c4c952b220db7cbb6b5bc3152f">https://github.com/teebs-12/phase-align/raw/f3cc9954b0d2eb713cc06d96dde6a5f91736adfa/lib/xcorr.lua</source>
+        <changelog>First ReaPack release. Select the master track and run Phase Align, then pick the track to line up to it.
+- Timing and polarity measured from background renders of both tracks (FX included), fixed with the copy's track playback offset and polarity button, then checked with a second render.
+- Phase rotation slider (REAPER's stock Phase Rotator) with a live match readout and a Best button.
+- A/B, Undo and Re-align.</changelog>
+      </version>
+    </reapack>
+  </category>
+  <metadata>
+    <link rel="website">https://github.com/teebs-12/phase-align</link>
+  </metadata>
+</index>
