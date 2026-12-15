@@ -28,8 +28,8 @@ The window shows what it did, for example:
 | --- | --- |
 | **Hearing: corrected / original** | A/B: switches between the corrected and the original settings. Whatever you hear when you close the window is what stays. |
 | **Re-align** | Measures again, for example after changing the tone. |
-| **Reset** | Starts again from a clean slate: puts the copy back as it was before Phase Align (offset, polarity, and the Phase Rotator if Phase Align added it) and forgets the saved result. Use it after changing amp models, plugins or pedals. Undo brings it back. |
-| **Undo** | Puts everything back. REAPER's own undo works too: each run is one undo point. |
+| **Reset** | Next to Align. A clean slate for the track in the menu: playback offset off, polarity normal, REAPER's Phase Rotator removed, saved result forgotten. Use it to start again after changing amp models, plugins or pedals. Works on any track, also one aligned by an older version. Undo brings it back. |
+| **Undo** | Undoes Phase Align's last change (one step; Reset gives a clean slate). REAPER's own undo works too: each run is one undo point. |
 | **Phase rotation** slider | Turns the phase of every frequency of the copy by the same angle, using REAPER's stock Phase Rotator (added to the end of the copy's FX chain on first use). The match % next to it updates live as you drag, and the curve underneath shows the match over the whole −180°…+180° range. |
 | **Best** | Sets the rotation, plus a fine timing touch-up within 0.5 ms, that matches best. |
 

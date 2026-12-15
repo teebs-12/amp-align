@@ -526,36 +526,35 @@ function S.load_records(master)
   return out
 end
 
--- Reset: put each row's track back as it was before Phase Align (offset, polarity, and the Phase Rotator: removed
--- if Phase Align added it, otherwise back to how it was found) and forget its saved result, so the next Align
--- starts from scratch. One undo point; returns its name.
-function S.reset(rows)
+-- Reset: a clean slate for one track, whatever was done to it before (also by older versions that saved no
+-- record): playback offset off, polarity normal, REAPER's Phase Rotator removed, Phase Align's saved result
+-- forgotten. One undo point. Returns its name, or nil when the track was already clean.
+function S.is_clean(tr)
+  local f = S.read_fix(tr)
+  local _, rec = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
+  return A.effective_offset(f.offset, f.flag, 48000) == 0 and f.phase == 0 and not S.find_rotator(tr) and rec == ""
+end
+
+function S.reset(tr)
+  if not reaper.ValidatePtr(tr, "MediaTrack*") or S.is_clean(tr) then return nil end
   reaper.Undo_BeginBlock2(0)
   reaper.PreventUIRefresh(1)
-  local nums = {}
-  for _, r in ipairs(rows) do
-    local clone = S.track_by_guid(r.clone_guid)
-    if clone then
-      if r.orig then S.write_fix(clone, r.orig) end
-      local fx = S.find_rotator(clone)
-      if fx then
-        if r.rot_added then
-          reaper.TrackFX_Delete(clone, fx)
-        elseif r.rot_start then
-          reaper.TrackFX_SetEnabled(clone, fx, r.rot_start.on)
-          reaper.TrackFX_SetParam(clone, fx, 0, r.rot_start.v)
-        end
-      end
-      reaper.GetSetMediaTrackInfo_String(clone, RECORD, "", true)
-      nums[#nums + 1] = tostring(S.track_number(clone))
-    end
+  reaper.SetMediaTrackInfo_Value(tr, "D_PLAY_OFFSET", 0)
+  local flag = math.floor(reaper.GetMediaTrackInfo_Value(tr, "I_PLAY_OFFSET_FLAG"))
+  reaper.SetMediaTrackInfo_Value(tr, "I_PLAY_OFFSET_FLAG", (flag & ~2) | 1) -- REAPER's default: 0, switched off
+  reaper.SetMediaTrackInfo_Value(tr, "B_PHASE", 0)
+  for _ = 1, 16 do
+    local fx = S.find_rotator(tr)
+    if not fx then break end
+    reaper.TrackFX_Delete(tr, fx)
   end
+  reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", true)
   reaper.PreventUIRefresh(-1)
-  local name = "Phase Align: reset " .. (#nums == 1 and "track " or "tracks ") .. table.concat(nums, ", ")
+  local name = "Phase Align: reset track " .. S.track_number(tr)
   reaper.Undo_EndBlock2(0, name, -1)
   reaper.TrackList_AdjustWindows(false)
   reaper.UpdateArrange()
-  return name, #nums
+  return name
 end
 
 -- A fingerprint of every record in the project: it changes when REAPER's undo / redo puts back an earlier state.

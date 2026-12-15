@@ -1,10 +1,12 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.6.0
+-- @version 0.6.1
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
---   Reset button: puts the aligned track back as it was before Phase Align (offset, polarity, and the Phase Rotator
---   it added) and forgets the result, so you can start again after changing amps, plugins or pedals.
+--   Reset button (next to Align, for the track in the menu): a clean slate to start again after changing amps,
+--   plugins or pedals. Playback offset off, polarity normal, REAPER's Phase Rotator removed, saved result
+--   forgotten. Works on any track, also one aligned by an older version. Undo brings it back.
+--   Undo now says that it goes back one step only.
 --
 --   0.5.0: results are saved in the project, on each aligned track.
 --   Results are saved in the project, on each aligned track.
@@ -246,27 +248,28 @@ local function undo()
     reaper.Undo_DoUndo2(0)
     table.remove(st.undo_stack)
     load_rows()
-    if last.kind == "run" then
-      set_status("Undone: the tracks are back as they were before that alignment.", OK_COL)
-    else
-      set_status("Undone: " .. last.name:gsub("^Phase Align: ", ""), OK_COL)
-    end
+    set_status("Undone (one step): " .. last.name:gsub("^Phase Align: ", "") ..
+      ". For a clean slate, use Reset.", OK_COL)
   else
     set_status("Nothing to undo here: other changes came after Phase Align (use REAPER's undo).", WARN_COL)
   end
 end
 
 local function reset()
-  if #st.results == 0 then return end
-  local name, n = S.reset(st.results)
-  pushed(name, "reset")
-  st.results, st.hearing = {}, "fixed"
-  if n == 0 then
-    set_status("Nothing to reset: the tracks are gone.", WARN_COL)
-  else
-    set_status((n == 1 and "Reset: the track is" or "Reset: the tracks are") ..
-      " back as before Phase Align. Pick a track to start again.", OK_COL)
+  if not valid(st.target) then return end
+  local label = S.track_label(st.target)
+  local name = S.reset(st.target)
+  if not name then
+    set_status(label .. " is already a clean slate.", DIM_COL)
+    return
   end
+  pushed(name, "reset")
+  local g = reaper.GetTrackGUID(st.target)
+  for i = #st.results, 1, -1 do
+    if st.results[i].clone_guid == g then table.remove(st.results, i) end
+  end
+  set_status("Reset " .. label .. ": offset off, polarity normal, Phase Rotator removed. Click Align to start again.",
+    OK_COL)
 end
 
 local function pct(v) return string.format("%d %%", math.floor(v * 100 + 0.5)) end
@@ -416,7 +419,14 @@ local function frame()
     ImGui.SameLine(ctx)
     ImGui.BeginDisabled(ctx, not (valid(st.master) and st.target))
     if ImGui.Button(ctx, "Align") then align_target() end
+    ImGui.SameLine(ctx)
+    if ImGui.Button(ctx, "Reset") then reset() end
     ImGui.EndDisabled(ctx)
+    if ImGui.IsItemHovered(ctx, ImGui.HoveredFlags_AllowWhenDisabled) then
+      ImGui.SetTooltip(ctx, "Clean slate for " .. (st.target and S.track_label(st.target) or "the track in the menu") ..
+        ":\nplayback offset off, polarity normal, REAPER's Phase Rotator removed, saved result forgotten.\n" ..
+        "Use it to start again after changing amps, plugins or pedals. Undo brings it back.")
+    end
     ImGui.SameLine(ctx)
     if ImGui.Button(ctx, "Use selected track") then pick_master() end
     if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Make the track selected in REAPER the master") end
@@ -445,14 +455,12 @@ local function frame()
         if #jobs > 0 then queue(jobs) end
       end
       if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Measure again, e.g. after changing the tone") end
-      ImGui.SameLine(ctx)
-      if ImGui.Button(ctx, "Reset") then reset() end
-      if ImGui.IsItemHovered(ctx) then
-        ImGui.SetTooltip(ctx, "Start again from a clean slate: put the track back as it was before Phase Align " ..
-          "(offset, polarity,\nand the Phase Rotator it added) and forget the result. Undo brings it back.")
-      end
+
       ImGui.SameLine(ctx)
       if ImGui.Button(ctx, "Undo") then undo() end
+      if ImGui.IsItemHovered(ctx) then
+        ImGui.SetTooltip(ctx, "Undo Phase Align's last change (one step). For a clean slate, use Reset.")
+      end
       ImGui.SameLine(ctx)
       if ImGui.Button(ctx, "Close") then open = false end
       ImGui.EndDisabled(ctx)
