@@ -1,10 +1,10 @@
 <?xml version='1.0' encoding='utf-8'?>
-<index version="1" name="teebs-12 Phase Align" commit="f3cc9954b0d2eb713cc06d96dde6a5f91736adfa">
+<index version="1" name="teebs-12 Phase Align" commit="e7b3bda2835d3c8646a10a3c97a4fdc6a80f96cc">
   <category name="Audio">
     <reapack name="PhaseAlign.lua" type="script" desc="Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase">
       <metadata>
         <description>{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}\f0\fs20
-Duplicate a track and put a different amp or plugin on the copy. Select the original (the master) and run Phase Align, then pick the track to line up to it (the one under the master is offered first). It renders both tracks with their FX in the background, works out how far the copy is early or late and whether its polarity is flipped, and fixes that with the copy's track playback offset and polarity button. A phase rotation slider shows the match live while you drag. Then press play and listen; the A/B button compares with how it was. Requires REAPER 6.20+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions).
+Duplicate a track and put a different amp or plugin on the copy. Select the original (the master) and run Phase Align, then pick the track to line up to it (the one under the master is offered first). It renders both tracks with their FX in the background, works out how far the copy is early or late and whether its polarity is flipped, and fixes that with the copy's track playback offset and polarity button. A phase rotation slider shows the match live while you drag. Then press play and listen; the A/B button compares with how it was. Compare amps on the copy: each amp choice lives in its own container with its own pedals in front, so you can mould every tone to taste first, then blend it with the master in phase. Phase Align lines up each amp's timing, polarity and phase rotation, gives each a lit button (keys 1-9 / 0) to switch while playing, and Level match keeps the comparison fair. Requires REAPER 6.20+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions); containers need REAPER 7.06+.
 }</description>
         <link rel="website">https://github.com/teebs-12/phase-align</link>
       </metadata>
@@ -18,6 +18,22 @@ Duplicate a track and put a different amp or plugin on the copy. Select the orig
 - Timing and polarity measured from background renders of both tracks (FX included), fixed with the copy's track playback offset and polarity button, then checked with a second render.
 - Phase rotation slider (REAPER's stock Phase Rotator) with a live match readout and a Best button.
 - A/B, Undo and Re-align.</changelog>
+      </version>
+      <version name="0.7.8" author="teebs-12" time="2026-12-15T13:40:07Z">
+        <source file="PhaseAlign.lua" hash="1220a7244faeb40b0b84ec16dc5da0fbeea95ca0937a73b7edbb243242d7d9086de4" main="main">https://github.com/teebs-12/phase-align/raw/e7b3bda2835d3c8646a10a3c97a4fdc6a80f96cc/PhaseAlign.lua</source>
+        <source file="lib/align.lua" hash="122085a084d2684de665e407365b27ae26af8ad9791bd6aebaec63b032d31d85d8d1">https://github.com/teebs-12/phase-align/raw/e7b3bda2835d3c8646a10a3c97a4fdc6a80f96cc/lib/align.lua</source>
+        <source file="lib/fft.lua" hash="1220be8c683a1f56e0196080a376e4330aa0e3fa1dfa95559370f638327dc5a262fe">https://github.com/teebs-12/phase-align/raw/e7b3bda2835d3c8646a10a3c97a4fdc6a80f96cc/lib/fft.lua</source>
+        <source file="lib/session.lua" hash="122036353036ecd08037587aeea61c46fc2d8ff046ae68320b6563f2933f5e662c31">https://github.com/teebs-12/phase-align/raw/e7b3bda2835d3c8646a10a3c97a4fdc6a80f96cc/lib/session.lua</source>
+        <source file="lib/xcorr.lua" hash="1220ece8eda714bc92fbbf4c58fa921bac9ca41155c4c952b220db7cbb6b5bc3152f">https://github.com/teebs-12/phase-align/raw/e7b3bda2835d3c8646a10a3c97a4fdc6a80f96cc/lib/xcorr.lua</source>
+        <changelog>Compare amps on the copy track, each one lined up with the master.
+- Each amp choice lives in its own container with its own pedals, so you can shape every tone to taste first, then blend it with the master in phase. Containers are amp choices by themselves; Amps... also picks single plugins.
+- One lit button per amp (named after the plugins in it; Guitar Rig shows the amp loaded in its rack). Click it, or press 1-9 / 0, to switch while playing: each amp's own timing, polarity and phase rotation go in.
+- Align (the amp that is on), Align all amps, and an Align button on any amp marked "changed since aligned" (a pedal in its container was added, removed or switched).
+- Right-click an amp button to add a pedal in front of it: pick it in REAPER's FX browser and Phase Align puts it in that amp's container (a plain amp plugin is wrapped in a container named after it).
+- Level match (green on / red off): every amp plays as loud as the amp at the top of the list, so the louder one doesn't win the comparison. The copy's fader still sets the blend. Also new since 0.4.0:
+- Results are saved in the project and shown again when you reopen Phase Align; REAPER's undo / redo is followed.
+- Reset: a clean slate for the copy (offset off, polarity normal, Phase Rotator and level match removed).
+- Undo goes back one step and says so.</changelog>
       </version>
     </reapack>
   </category>
