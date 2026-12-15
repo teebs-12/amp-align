@@ -179,6 +179,7 @@ local function amp_lines(out, r)
   out[#out + 1] = "rot=" .. num(r.rot)
   out[#out + 1] = "rot_touched=" .. (r.rot_touched and 1 or 0)
   out[#out + 1] = "level=" .. (r.level_db and num(r.level_db) or "")
+  out[#out + 1] = "chain=" .. one_line(r.chain)
 end
 
 -- The record saved on a copy track: what is shared by all its amps (the master, the settings from before Phase
@@ -200,6 +201,7 @@ local function amp_from(kv)
     srate = tonumber(kv.srate) or 48000, change_s = tonumber(kv.change) or 0, match = tonumber(kv.match),
     range = (kv.range or "") ~= "" and kv.range or nil, notes = {}, fixed = fixed,
     rot = tonumber(kv.rot) or 0, rot_touched = kv.rot_touched == "1", level_db = tonumber(kv.level),
+    chain = (kv.chain or "") ~= "" and kv.chain or nil,
   }
   for n in (kv.notes or ""):gmatch("[^|]+") do
     n = n:match("^%s*(.-)%s*$")

@@ -10,6 +10,7 @@ local X = require("xcorr")
 local S = {}
 
 local EXT = "PhaseAlign"
+local RECORD = "P_EXT:PhaseAlign_record" -- each aligned copy's results (see Records)
 local STEM_ACTION = "Track: Render selected area of tracks to stereo post-fader stem tracks (and mute originals)"
 S.ANALYSIS_SECONDS = 8
 S.MAX_PASSES = 4
@@ -146,6 +147,32 @@ end
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- Rendering
+
+-- REAPER's "View: Show FX browser window" (40271), opened if it isn't. Returns false if the action isn't found.
+local BROWSER_ACTION = "View: Show FX browser window"
+function S.show_fx_browser()
+  local sec = reaper.SectionFromUniqueID(0)
+  local ok, name = pcall(reaper.kbd_getTextFromCmd, 40271, sec)
+  if not ok or name ~= BROWSER_ACTION then return false end
+  if reaper.GetToggleCommandStateEx(0, 40271) ~= 1 then reaper.Main_OnCommand(40271, 0) end
+  return true
+end
+
+-- Selected tracks (GUIDs), and putting them back.
+function S.selected_tracks()
+  local out = {}
+  for i = 0, reaper.CountSelectedTracks(0) - 1 do out[#out + 1] = reaper.GetTrackGUID(reaper.GetSelectedTrack(0, i)) end
+  return out
+end
+
+function S.select_tracks(guids)
+  local want = {}
+  for _, g in ipairs(guids) do want[g] = true end
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    reaper.SetTrackSelected(tr, want[reaper.GetTrackGUID(tr)] == true)
+  end
+end
 
 function S.stem_command()
   if S._stem_cmd then return S._stem_cmd end
@@ -507,7 +534,9 @@ end
 -- containers can be chosen as amps too ("Amps..." in the window). Only the chosen amp is on; everything else in
 -- the chain (pedals in front, a shared cab) stays as it is.
 
-local CHOICES = "P_EXT:PhaseAlign_amps" -- "+{guid}" = plugin chosen as an amp, "-{guid}" = container left out
+-- "+{guid}" = plugin chosen as an amp, "-{guid}" = container left out, "@{container}{amp}" = the amp plugin inside a
+-- container Phase Align made (pedals go in front of it, and the button is named after it).
+local CHOICES = "P_EXT:PhaseAlign_amps"
 local GAIN_NAME = "Phase Align level match"
 
 local PREFIXES = { "VST3i", "VST3", "VSTi", "VST2", "VST", "AUi", "AU", "JSFX", "JS", "CLAPi", "CLAP", "LV2i", "LV2",
@@ -591,39 +620,70 @@ local function is_ours(tr, fx)
   return cfg(tr, fx, "renamed_name") == GAIN_NAME or cfg(tr, fx, "fx_ident"):find("phase_adjust", 1, true) ~= nil
 end
 
--- A container is named after the plugins in it (or its own name, if you renamed it).
-local function container_label(tr, fx)
+-- The plugins inside a top-level container: { { addr, id, name, on } } in chain order.
+local function children(tr, fx)
+  local out = {}
+  for j = 0, (tonumber(cfg(tr, fx, "container_count")) or 0) - 1 do
+    local addr = tonumber(cfg(tr, fx, "container_item." .. j))
+    if addr then
+      out[#out + 1] = { addr = addr, id = reaper.TrackFX_GetFXGUID(tr, addr), name = fx_name(tr, addr),
+        on = reaper.TrackFX_GetEnabled(tr, addr) }
+    end
+  end
+  return out
+end
+
+-- A container is named after the plugins in it (or its own name, if you renamed it). When Phase Align made it
+-- around an amp, the amp comes first and the pedals follow: "Guitar Rig 7 – Citrus (+ Fuzz)".
+local function container_label(tr, fx, core)
   local own = cfg(tr, fx, "renamed_name")
   if own ~= "" then return own, own end
-  local names = {}
-  for j = 0, (tonumber(cfg(tr, fx, "container_count")) or 0) - 1 do
-    local id = tonumber(cfg(tr, fx, "container_item." .. j))
-    if id then names[#names + 1] = fx_name(tr, id) end
+  local kids = children(tr, fx)
+  local names, amp, pedals = {}, nil, {}
+  for _, k in ipairs(kids) do
+    names[#names + 1] = k.name
+    if core and k.id == core then amp = k.name else pedals[#pedals + 1] = k.name end
   end
   if #names == 0 then return "(empty container)", "" end
-  return table.concat(names, " + "), table.concat(names, "\n")
+  local full = table.concat(names, "\n")
+  if amp then
+    return amp .. (#pedals > 0 and (" (+ " .. table.concat(pedals, ", ") .. ")") or ""), full
+  end
+  return table.concat(names, " + "), full
 end
 
 local function read_choices(tr)
   local _, txt = reaper.GetSetMediaTrackInfo_String(tr, CHOICES, "", false)
-  local set = {}
+  local set, cores = {}, {}
   for sign, g in txt:gmatch("([+-])(%b{})") do set[g] = sign end
-  return set
+  for c, a in txt:gmatch("@(%b{})(%b{})") do cores[c] = a end
+  return set, cores
+end
+
+local function write_choices(tr, set, cores)
+  local parts = {}
+  for g, sign in pairs(set) do parts[#parts + 1] = sign .. g end
+  for c, a in pairs(cores) do parts[#parts + 1] = "@" .. c .. a end
+  table.sort(parts)
+  reaper.GetSetMediaTrackInfo_String(tr, CHOICES, table.concat(parts, " "), true)
 end
 
 -- Every top-level plugin and container except Phase Align's own: { id, fx, label, full, container, chosen, on }.
 function S.chain(tr)
-  local set, out = read_choices(tr), {}
+  local set, cores = read_choices(tr)
+  local out = {}
   for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
     if not is_ours(tr, i) then
       local e = { id = reaper.TrackFX_GetFXGUID(tr, i), fx = i, on = reaper.TrackFX_GetEnabled(tr, i) }
       e.container = is_container(tr, i)
       if e.container then
-        e.label, e.full = container_label(tr, i)
+        e.label, e.full = container_label(tr, i, cores[e.id])
+        e.sig = S.amp_chain(tr, e.id)
         e.chosen = set[e.id] ~= "-"
       else
         e.label = fx_name(tr, i)
         e.full = e.label
+        e.sig = e.id
         e.chosen = set[e.id] == "+"
       end
       out[#out + 1] = e
@@ -667,15 +727,119 @@ function S.select_amp(tr, id)
   end
 end
 
+-- What an amp's sound depends on besides its own settings: the plugins in its container and whether each is on
+-- (just the plugin itself for a plain plugin). Saved with its result, so the window can say when a pedal was
+-- added, removed or switched since the amp was aligned.
+function S.amp_chain(tr, amp_id)
+  for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    if reaper.TrackFX_GetFXGUID(tr, i) == amp_id then
+      if not is_container(tr, i) then return amp_id end
+      local parts = {}
+      for _, k in ipairs(children(tr, i)) do parts[#parts + 1] = k.id .. (k.on and "" or "~") end
+      return table.concat(parts, ",")
+    end
+  end
+  return ""
+end
+
+local function top_index(tr, id)
+  for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    if reaper.TrackFX_GetFXGUID(tr, i) == id then return i end
+  end
+end
+
+-- REAPER's address of slot `pos` (0-based) inside the top-level container at index c.
+local function slot(tr, c, pos)
+  return 0x2000000 + (pos + 1) * (reaper.TrackFX_GetCount(tr) + 1) + (c + 1)
+end
+
+-- The top-level plugins and containers (GUIDs) now on the track: to spot the pedal the FX browser adds.
+function S.top_ids(tr)
+  local set = {}
+  for i = 0, reaper.TrackFX_GetCount(tr) - 1 do set[reaper.TrackFX_GetFXGUID(tr, i)] = true end
+  return set
+end
+
+-- A plugin on the track that wasn't there before (not Phase Align's own): its GUID and name.
+function S.new_plugin(tr, before)
+  for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    local id = reaper.TrackFX_GetFXGUID(tr, i)
+    if not before[id] and not is_ours(tr, i) then return id, fx_name(tr, i) end
+  end
+end
+
+-- Put the plugin `pedal_id` (top level) into amp `amp_id`'s container, right in front of the amp. A plain amp
+-- plugin is first wrapped in a new container of its own, at its place in the chain; its results and choices move
+-- to the container. On / off states stay as they were. One undo point; returns its name and the amp's new id.
+function S.add_pedal(tr, amp_id, pedal_id)
+  local ai, pi = top_index(tr, amp_id), top_index(tr, pedal_id)
+  if not (ai and pi) then return nil, "the amp or the pedal is no longer on the track" end
+  local _, pedal_raw = reaper.TrackFX_GetFXName(tr, pi, "")
+  local pedal_name = S.short_name(pedal_raw)
+  reaper.Undo_BeginBlock2(0)
+  reaper.PreventUIRefresh(1)
+  local set, cores = read_choices(tr)
+  local cont_id, err = amp_id, nil
+  if not is_container(tr, ai) then
+    -- Wrap the amp: a new container at its place, the amp moved inside (switched on), the container takes over its
+    -- on / off state, its choice and its results.
+    local was_on = reaper.TrackFX_GetEnabled(tr, ai)
+    local c = reaper.TrackFX_AddByName(tr, "Container", false, -1000 - ai)
+    if not c or c < 0 then
+      err = "REAPER could not add a container (containers need REAPER 7.06 or newer)"
+    else
+      reaper.TrackFX_CopyToTrack(tr, c + 1, tr, slot(tr, c, 0), true)
+      local kids = children(tr, c)
+      if #kids ~= 1 or kids[1].id ~= amp_id then
+        err = "moving the amp into its container did not work"
+      else
+        reaper.TrackFX_SetEnabled(tr, kids[1].addr, true)
+        reaper.TrackFX_SetEnabled(tr, c, was_on)
+        cont_id = reaper.TrackFX_GetFXGUID(tr, c)
+        set[amp_id] = nil
+        cores[cont_id] = amp_id
+        -- its saved results now belong to the container
+        local _, txt = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
+        local t = txt ~= "" and A.decode_track(txt) or nil
+        if t then
+          for _, r in ipairs(t.amps) do
+            if r.amp_id == amp_id then r.amp_id = cont_id end
+          end
+          reaper.GetSetMediaTrackInfo_String(tr, RECORD, A.encode_track(t), true)
+        end
+      end
+    end
+  end
+  if not err then
+    -- The pedal goes in front of the amp inside the container (at the start, if the amp isn't known).
+    local ci = top_index(tr, cont_id)
+    pi = top_index(tr, pedal_id)
+    if pi < ci then -- move it after the container first, so the container keeps its index
+      reaper.TrackFX_CopyToTrack(tr, pi, tr, reaper.TrackFX_GetCount(tr) - 1, true)
+      ci, pi = top_index(tr, cont_id), top_index(tr, pedal_id)
+    end
+    local pos = 0
+    for j, k in ipairs(children(tr, ci)) do
+      if k.id == cores[cont_id] then pos = j - 1 end
+    end
+    reaper.TrackFX_CopyToTrack(tr, pi, tr, slot(tr, ci, pos), true)
+    if top_index(tr, pedal_id) then err = "moving the pedal into the container did not work" end
+  end
+  write_choices(tr, set, cores)
+  reaper.PreventUIRefresh(-1)
+  local name = "Phase Align: add " .. pedal_name .. " in front of an amp on track " .. S.track_number(tr)
+  reaper.Undo_EndBlock2(0, name, -1)
+  reaper.TrackList_AdjustWindows(false)
+  if err then return nil, err end
+  return name, cont_id
+end
+
 -- Choose or leave out one plugin / container as an amp. One undo point; returns its name.
 function S.set_choice(tr, e, chosen)
-  local set = read_choices(tr)
+  local set, cores = read_choices(tr)
   if e.container then set[e.id] = (not chosen) and "-" or nil else set[e.id] = chosen and "+" or nil end
-  local parts = {}
-  for g, sign in pairs(set) do parts[#parts + 1] = sign .. g end
-  table.sort(parts)
   reaper.Undo_BeginBlock2(0)
-  reaper.GetSetMediaTrackInfo_String(tr, CHOICES, table.concat(parts, " "), true)
+  write_choices(tr, set, cores)
   local name = "Phase Align: amp choices on track " .. S.track_number(tr)
   reaper.Undo_EndBlock2(0, name, -1)
   return name
@@ -716,7 +880,6 @@ end
 -- Records: each aligned copy keeps its result on its own track (P_EXT, saved with the project and part of REAPER's
 -- undo history), so the window shows it again after being closed and follows REAPER's undo / redo.
 
-local RECORD = "P_EXT:PhaseAlign_record"
 
 function S.new_run_id() return string.format("%x-%06x", os.time(), math.random(0, 0xffffff)) end
 
@@ -824,6 +987,7 @@ local function align_one(job, cache)
     amp_id = job.amp_id or "", amp_label = job.amp_label,
     notes = {},
   }
+  if r.amp_id ~= "" then r.chain = S.amp_chain(clone, r.amp_id) end
   local t0, t1, range_why = S.analysis_range(clone)
   if not t0 then
     r.status, r.message = "error", "the clone has no audio to analyse"

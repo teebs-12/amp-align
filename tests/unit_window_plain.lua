@@ -59,6 +59,14 @@ reaper = setmetatable({
   defer = function() end, ShowConsoleMsg = function(m) io.stderr:write(m) end, ShowMessageBox = function(m) print(m) end,
   TrackList_AdjustWindows = function() end, UpdateArrange = function() end, PreventUIRefresh = function() end,
   CountTrackMediaItems = function() return 0 end,
+  SectionFromUniqueID = function() return 0 end,
+  kbd_getTextFromCmd = function(id) return id == 40271 and "View: Show FX browser window" or "" end,
+  GetToggleCommandStateEx = function() return BROWSER and 1 or 0 end,
+  Main_OnCommand = function(id) if id == 40271 then BROWSER = true end end,
+  CountSelectedTracks = function() local n = 0 for _, t in ipairs(tracks) do if t.sel then n = n + 1 end end return n end,
+  GetSelectedTrack = function(_, i) local n = -1 for _, t in ipairs(tracks) do if t.sel then n = n + 1 if n == i then return t end end end end,
+  SetTrackSelected = function(t, on) t.sel = on end,
+  SetOnlyTrackSelected = function(t) for _, x in ipairs(tracks) do x.sel = (x == t) end end,
   TrackFX_GetNumParams = function(t, i) return #(fxat(t, i).params or {}) end,
   TrackFX_GetParamName = function(t, i, p) return true, fxat(t, i).params[p + 1][1] end,
   TrackFX_GetFormattedParamValue = function(t, i, p) return true, fxat(t, i).params[p + 1][2] end,
@@ -71,8 +79,9 @@ local ImGui = setmetatable({}, { __index = function(t, k)
   if k:match("^[A-Z][%w]*_") then return k end -- constants
   return function(ctx, label, ...)
     if k == "Begin" then return true, true end
+    if k == "IsItemClicked" then return RCLICK ~= nil and LAST ~= nil and LAST:find(RCLICK, 1, true) ~= nil end
     if k == "Button" or k == "SmallButton" or k == "Selectable" then
-      if type(label) == "string" then SHOWN[#SHOWN + 1] = label end
+      if type(label) == "string" then SHOWN[#SHOWN + 1] = label; LAST = label end
       return CLICK ~= nil and type(label) == "string" and label:find(CLICK, 1, true) ~= nil
     end
     if k == "BeginPopup" then return POPUP == true end
@@ -101,6 +110,7 @@ local function rack(amp, amp_on)
   return p
 end
 copy.fx[1].params = rack("Citrus", "On")
+master.sel = true -- launched from the master
 local chunk = assert(loadfile(LIB .. "PhaseAlign.lua"))
 local captured
 reaper.defer = function(f) captured = captured or f end
@@ -139,4 +149,29 @@ copy.fx[1].renamed = "GR clean"
 os.clock = function() return clock() + 30 end
 frame_once()
 assert(shown("1   GR clean###amp1"), "renamed plugin keeps your name")
+-- Right-click an amp button: the FX browser opens, the copy is selected meanwhile; a plugin arriving on the track
+-- goes to S.add_pedal; then the selection is put back. (S.add_pedal itself was checked in REAPER.)
+copy.fx[1].renamed = ""
+os.clock = function() return clock() + 40 end -- past the name caches
+master.sel = true
+local S = require("session")
+local calls = {}
+S.add_pedal = function(tr, amp_id, pedal_id) calls[#calls + 1] = { tr, amp_id, pedal_id } return "Phase Align: add pedal", "{NEWC}" end
+RCLICK = "Guitar Rig 7"; frame_once(); RCLICK = nil
+assert(BROWSER, "FX browser opened")
+assert(copy.sel and not master.sel, "the copy is selected while waiting, so a double-click adds there")
+frame_once()
+assert(shown("Waiting for a pedal for Guitar Rig 7"), "waiting banner")
+copy.fx[#copy.fx + 1] = FX("VST3: Fuzz Face (Some Vendor)", { guid = "{FUZZ}" })
+frame_once()
+assert(#calls == 1 and calls[1][1] == copy and calls[1][2] == "{GR}" and calls[1][3] == "{FUZZ}", "pedal placed in front of amp 1")
+assert(master.sel and not copy.sel, "selection put back")
+frame_once()
+assert(not shown("Waiting for a pedal"), "banner gone")
+assert(shown("Added Fuzz Face in front of Guitar Rig 7"), "status says what happened")
+-- Cancel: nothing added, selection put back.
+RCLICK = "Ampknob"; frame_once(); RCLICK = nil
+assert(copy.sel)
+CLICK = "Cancel##pedal"; frame_once(); CLICK = nil
+assert(master.sel and not copy.sel and #calls == 1, "cancel: selection back, nothing added")
 print("plain plugins test: all passed")

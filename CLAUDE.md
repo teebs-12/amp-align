@@ -45,6 +45,12 @@ A REAPER ReaScript (Lua 5.4, ReaImGui 0.10 window). It aligns a copy of a track 
 - Button names: renamed name if renamed in REAPER; else the plugin name without type prefix and vendor; for Guitar
   Rig plus the amp in its rack (`S.rack_amps`: from its parameter names, a component "<X> On/Off" that is on and has
   "<X> Bass" and "<X> Treble"; your track 10 rack reads "Citrus" + "Matched Cabinet Pro"; cached 2 s per plugin).
+- Pedals: right-click an amp button → `start_pedal` (copy track selected only, FX browser opened via action 40271,
+  checked by name) → `watch_pedal` sees a new top-level plugin → `S.add_pedal` wraps a plain amp in a new container
+  (`TrackFX_AddByName(tr, "Container", false, -1000 - index)`, then `TrackFX_CopyToTrack` into container slot
+  `0x2000000 + (pos+1)*(count+1) + (c+1)`), records `@{container}{amp}` in `PhaseAlign_amps`, moves the amp's
+  results to the container GUID, and puts the pedal right before the amp. Checked in REAPER 7.61 on a temporary track
+  (16 Dec 2026). `r.chain` (children GUIDs and on/off) is saved with each result for "changed since aligned".
 - Every amp in a run starts from the track's "before Phase Align" settings (`prepare_amp`, `bases` in `S.run`).
 - Sign convention: a positive lag means the copy is late, so new offset = old offset − lag / srate.
 

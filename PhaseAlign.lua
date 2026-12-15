@@ -1,11 +1,14 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.7.4
+-- @version 0.7.5
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
---   Guitar Rig amp buttons show the amp loaded in Guitar Rig ("Guitar Rig 7 – Citrus"), and follow it when you
---   change amps inside Guitar Rig. (Renaming a plugin in REAPER still sets your own name.)
+--   Pedals in front of an amp: right-click an amp button, pick a plugin in REAPER's FX browser, and Phase Align puts
+--   it in that amp's container right in front of the amp (a plain amp plugin is first wrapped in a container of its
+--   own; its results move with it). Adding pedals the usual REAPER way works too.
+--   An amp shows "changed since aligned" when a pedal in its container was added, removed or switched on / off.
 --
+--   0.7.4: Guitar Rig amp buttons show the amp loaded in its rack.
 --   0.7.3: Level match matches every amp to the amp at the top of the list; its button is green on, red off.
 --   0.7.2: Level match evens the amps out against each other instead of matching them to the master.
 --   0.7.1: the track in the menu is always shown, with its Amps... button.
@@ -80,6 +83,7 @@ local st = {
   next_watch = 0,
   level = reaper.GetExtState("PhaseAlign", "level_match") ~= "0",
   amp_cache = {},    -- track GUID -> { t, list }
+  pedal = nil,       -- waiting for a pedal from the FX browser: { tr, amp_id, amp_label, before, sel }
 }
 
 local function set_status(s, col)
@@ -532,6 +536,80 @@ local function rotation_row(r)
   end
 end
 
+-- Pedals: right-click an amp button, pick a plugin in REAPER's FX browser (double-click adds it to the selected
+-- track, so the copy is selected meanwhile), and it goes into that amp's container in front of the amp.
+local function end_pedal()
+  if st.pedal then S.select_tracks(st.pedal.sel) end
+  st.pedal = nil
+end
+
+local function start_pedal(tr, amp)
+  end_pedal()
+  st.pedal = { tr = tr, amp_id = amp.id, amp_label = amp.label, before = S.top_ids(tr), sel = S.selected_tracks() }
+  reaper.SetOnlyTrackSelected(tr)
+  if S.show_fx_browser() then
+    set_status("Pedal for " .. amp.label .. ": double-click a plugin in REAPER's FX browser.", WARN_COL)
+  else
+    set_status("Pedal for " .. amp.label .. ": open REAPER's FX browser (View → FX browser) and double-click a plugin.",
+      WARN_COL)
+  end
+end
+
+local function place_pedal(pedal_id, pedal_name)
+  local p = st.pedal
+  local name, res = S.add_pedal(p.tr, p.amp_id, pedal_id)
+  end_pedal()
+  if not name then
+    set_status("Couldn't put " .. pedal_name .. " in front of the amp: " .. tostring(res) ..
+      ". It is at the end of the track's FX chain.", ERR_COL)
+    forget_amps()
+    return
+  end
+  pushed(name, "pedal")
+  set_status("Added " .. pedal_name .. " in front of " .. p.amp_label .. ". Align this amp again to measure it with " ..
+    "the pedal.", OK_COL)
+end
+
+-- Each frame while waiting: has a plugin arrived on the track?
+local function watch_pedal()
+  local p = st.pedal
+  if not p then return end
+  if not valid(p.tr) then
+    end_pedal()
+    return
+  end
+  local id, name = S.new_plugin(p.tr, p.before)
+  if id then place_pedal(id, name) end
+end
+
+-- "Add the selected one": what is selected in the FX browser, if a double-click went elsewhere.
+local function add_selected_pedal()
+  local p = st.pedal
+  if not p then return end
+  local fx = reaper.TrackFX_AddByName(p.tr, "FXADD:1", false, -1)
+  if not fx or fx < 0 then
+    set_status("Nothing is selected in the FX browser: click a plugin there first.", WARN_COL)
+    return
+  end
+  watch_pedal()
+end
+
+local function pedal_banner()
+  local p = st.pedal
+  if not p then return end
+  ImGui.TextColored(ctx, WARN_COL, "Waiting for a pedal for " .. p.amp_label .. " (double-click it in the FX browser).")
+  ImGui.SameLine(ctx)
+  if ImGui.SmallButton(ctx, "Add the selected one") then add_selected_pedal() end
+  if ImGui.IsItemHovered(ctx) then
+    ImGui.SetTooltip(ctx, "Adds the plugin selected in REAPER's FX browser, in case the double-click went elsewhere")
+  end
+  ImGui.SameLine(ctx)
+  if ImGui.SmallButton(ctx, "Cancel##pedal") then
+    end_pedal()
+    set_status("No pedal added.", DIM_COL)
+  end
+end
+
 local function lit_button(label, on, col, hov, w)
   if w then ImGui.PushStyleVar(ctx, ImGui.StyleVar_ButtonTextAlign, 0, 0.5) end -- long names: read from the left
   if on then
@@ -639,8 +717,10 @@ local function track_block(tr, keys_here)
     if lit_button(string.format("%s   %s###amp%d", key, a.label, k), a.on, AMP_ON, AMP_ON_HOV, 300) then
       choose_amp(tr, a)
     end
+    if ImGui.IsItemClicked(ctx, ImGui.MouseButton_Right) then start_pedal(tr, a) end
     if ImGui.IsItemHovered(ctx) then
-      ImGui.SetTooltip(ctx, a.full .. (k <= 10 and ("\n\nKey " .. key .. " switches to it") or ""))
+      ImGui.SetTooltip(ctx, a.full .. (k <= 10 and ("\n\nKey " .. key .. " switches to it") or "") ..
+        "\nRight-click: add a pedal in front of this amp")
     end
     if keys_here and k <= 10 and ImGui.IsKeyPressed(ctx, AMP_KEYS[k], false) then choose_amp(tr, a) end
     ImGui.SameLine(ctx)
@@ -650,6 +730,14 @@ local function track_block(tr, keys_here)
       if r.rot_touched and math.abs(r.rot) >= 0.5 then text = text .. string.format(", rotation %d°", math.floor(r.rot + 0.5)) end
       if r.match then text = text .. "   match " .. pct(r.match) end
       ImGui.TextColored(ctx, r.status == "weak" and WARN_COL or OK_COL, text)
+      if r.chain and a.sig and r.chain ~= a.sig then
+        ImGui.SameLine(ctx)
+        ImGui.TextColored(ctx, WARN_COL, "   changed since aligned")
+        if ImGui.IsItemHovered(ctx) then
+          ImGui.SetTooltip(ctx, "A pedal in this amp's container was added, removed or switched on / off since it " ..
+            "was aligned.\nSwitch to it and click Align (or Align all amps) to measure it again.")
+        end
+      end
       if r.vs_ref then
         ImGui.SameLine(ctx)
         ImGui.TextColored(ctx, DIM_COL, "   " .. level_text(r))
@@ -729,6 +817,7 @@ local function frame()
     if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Make the track selected in REAPER the master") end
     ImGui.EndDisabled(ctx)
     ImGui.TextColored(ctx, st.status_col, st.status)
+    pedal_banner()
 
     local tracks = shown_tracks()
     if #tracks > 0 then
@@ -775,6 +864,11 @@ local function frame()
 end
 
 local function loop()
+  local pgood, perr = pcall(watch_pedal)
+  if not pgood then
+    st.pedal = nil
+    set_status("Error while adding the pedal: " .. tostring(perr), ERR_COL)
+  end
   local wgood, werr = pcall(watch_records)
   if not wgood and not st.watch_failed then
     st.watch_failed = true
@@ -787,6 +881,8 @@ local function loop()
   end
   if open then reaper.defer(loop) end
 end
+
+reaper.atexit(function() pcall(end_pedal) end)
 
 pick_master()
 reaper.defer(loop)
