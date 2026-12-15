@@ -1,8 +1,11 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.7.0
+-- @version 0.7.1
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
+--   The track in the menu is always shown, with its Amps... button, also before anything is aligned or chosen.
+--
+--   0.7.0:
 --   Compare amps on the copy track. Put each amp (with its own pedals or cab, if it has any) in its own container
 --   in the copy's FX chain; Phase Align lists them, named after the plugins in them.
 --   - One lit button per amp: click it, or press 1-9 / 0, to switch amps while playing. Each amp has its own
@@ -116,7 +119,7 @@ local function current_row(tr)
   return active and row_for(guid(tr), active.id), active, amps
 end
 
--- Tracks shown in the window: those with results, plus the track in the menu when it has amps.
+-- Tracks shown in the window: those with results, plus the track in the menu (so Amps... is always there).
 local function shown_tracks()
   local out = {}
   for i = 0, reaper.CountTracks(0) - 1 do
@@ -126,7 +129,7 @@ local function shown_tracks()
     for _, r in ipairs(st.results) do
       if r.clone_guid == g then has = true break end
     end
-    if has or (tr == st.target and tr ~= st.master and #amps_of(tr) > 0) then
+    if has or (tr == st.target and tr ~= st.master) then
       out[#out + 1] = tr
     end
   end
@@ -612,7 +615,7 @@ local function track_block(tr, keys_here)
   if #amps == 0 then
     local r = row_for(g, "")
     if r then details(r) end
-    ImGui.TextColored(ctx, DIM_COL, "  To compare amps on this track, put each in its own container (see Amps…).")
+    ImGui.TextColored(ctx, DIM_COL, "  To compare amps on this track, click Amps… and choose them.")
     ImGui.PopID(ctx)
     return
   end
