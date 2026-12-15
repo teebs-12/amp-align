@@ -2,7 +2,7 @@
 
 *Out of many, one tone.*
 
-Blend guitar amp tones in phase. A REAPER script for guitarists who layer two amp sounds from one performance.
+REAPER script: blend guitar amp tones in phase, for guitarists who layer two amp sounds from one performance.
 
 You record a guitar, duplicate the track and put a different amp sim, cab IR or re-amp chain on the copy. The copy
 now comes out a little early or late, because of latency a plugin doesn't report or a cab IR with pre-delay, and
