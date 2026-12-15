@@ -42,6 +42,9 @@ A REAPER ReaScript (Lua 5.4, ReaImGui 0.10 window). It aligns a copy of a track 
   chain order, `S.amp_order`) that has a reading (`A.level_gains`; up or down, at most ±24 dB). The user's choice:
   not the master (that turned loud amps down), not the loudest (a new louder amp would shift everything).
   `S.records_sig` includes the amp order, so moving an amp in the chain re-reads the rows.
+- Button names: renamed name if renamed in REAPER; else the plugin name without type prefix and vendor; for Guitar
+  Rig plus the amp in its rack (`S.rack_amps`: from its parameter names, a component "<X> On/Off" that is on and has
+  "<X> Bass" and "<X> Treble"; your track 10 rack reads "Citrus" + "Matched Cabinet Pro"; cached 2 s per plugin).
 - Every amp in a run starts from the track's "before Phase Align" settings (`prepare_amp`, `bases` in `S.run`).
 - Sign convention: a positive lag means the copy is late, so new offset = old offset − lag / srate.
 

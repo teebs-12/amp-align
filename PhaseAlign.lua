@@ -1,12 +1,12 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.7.3
+-- @version 0.7.4
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
---   Level match matches every amp to the amp at the top of the list (the first aligned amp in the FX chain): it
---   stays as it is, the others are turned up or down to its level, so adding a louder amp later changes nothing.
---   Each amp's dB readout compares it with that reference amp.
+--   Guitar Rig amp buttons show the amp loaded in Guitar Rig ("Guitar Rig 7 – Citrus"), and follow it when you
+--   change amps inside Guitar Rig. (Renaming a plugin in REAPER still sets your own name.)
 --
+--   0.7.3: Level match matches every amp to the amp at the top of the list; its button is green on, red off.
 --   0.7.2: Level match evens the amps out against each other instead of matching them to the master.
 --   0.7.1: the track in the menu is always shown, with its Amps... button.
 --   0.7.0:

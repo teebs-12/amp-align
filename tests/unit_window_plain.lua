@@ -7,7 +7,7 @@ local function FX(name, opts) opts = opts or {}; return { name = name, guid = op
   type = opts.type or "VST3", kids = opts.kids, renamed = opts.renamed or "", ident = opts.ident or name, p = { [0] = 0, [1] = 0 } } end
 local master = T(1, "L squishy", { FX("VST3: Archetype Nolly X (Neural DSP)") })
 local copy = T(2, "L squishy", {
-  FX("VST3: Guitar Rig 7 (Native Instruments)", { guid = "{GR}" }),
+  FX("VST3: Guitar Rig 7 (Native Instruments)", { guid = "{GR}" }),  -- params set below
   FX("VST3: Ampknob - Trivium Rhythm (Bogren Digital)", { guid = "{AK}", on = false }),
 })
 local tracks = { master, copy, T(3, "other") }
@@ -59,6 +59,9 @@ reaper = setmetatable({
   defer = function() end, ShowConsoleMsg = function(m) io.stderr:write(m) end, ShowMessageBox = function(m) print(m) end,
   TrackList_AdjustWindows = function() end, UpdateArrange = function() end, PreventUIRefresh = function() end,
   CountTrackMediaItems = function() return 0 end,
+  TrackFX_GetNumParams = function(t, i) return #(fxat(t, i).params or {}) end,
+  TrackFX_GetParamName = function(t, i, p) return true, fxat(t, i).params[p + 1][1] end,
+  TrackFX_GetFormattedParamValue = function(t, i, p) return true, fxat(t, i).params[p + 1][2] end,
 }, { __index = function(_, k) error("reaper." .. k .. " not stubbed", 2) end })
 
 -- ImGui stub: buttons whose label contains CLICK are clicked; KEY is the key pressed.
@@ -86,6 +89,18 @@ end })
 package.preload["imgui"] = function() return function() return ImGui end end
 package.path = LIB .. "lib/?.lua;" .. package.path
 
+-- Guitar Rig's parameters as REAPER reads them from your track 10: macros, then the rack's components.
+local function rack(amp, amp_on)
+  local p = { { "Program Change", "no sound" } }
+  for i = 1, 16 do p[#p + 1] = { "Macros Control " .. i, "0.50" } end
+  for _, x in ipairs({ { amp .. " On/Off", amp_on }, { amp .. " Lo Cut", "3.24" }, { amp .. " Bass", "3.55" },
+    { amp .. " Treble", "9.54" }, { amp .. " Presence", "8.57" }, { amp .. " Gain", "7.16" }, { amp .. " Master", "12.00" },
+    { "Matched Cabinet Pro On/Off", "On" }, { "Matched Cabinet Pro Volume", "-8.9dB" },
+    { "Skreamer On/Off", "On" }, { "Skreamer Drive", "5" }, { "Skreamer Tone", "5" } }) do p[#p + 1] = x end
+  for i = #p, 99 do p[#p + 1] = { string.format("P%03d", i), "unused" } end
+  return p
+end
+copy.fx[1].params = rack("Citrus", "On")
 local chunk = assert(loadfile(LIB .. "PhaseAlign.lua"))
 local captured
 reaper.defer = function(f) captured = captured or f end
@@ -98,13 +113,30 @@ assert(shown("Amps…"), "Amps... shown for the clean track in the menu")
 assert(shown("click Amps"), "hint says to click Amps...")
 assert(not shown("###amp"), "no amp buttons yet")
 POPUP = true
-CLICK = "Guitar Rig 7##fx"; frame_once()
+CLICK = "Guitar Rig 7 – Citrus##fx"; frame_once()
 CLICK = "Ampknob - Trivium Rhythm##fx"; frame_once()
 CLICK = nil; POPUP = false
 assert(copy.ext["P_EXT:PhaseAlign_amps"] == "+{AK} +{GR}", tostring(copy.ext["P_EXT:PhaseAlign_amps"]))
 frame_once()
-assert(shown("1   Guitar Rig 7###amp1") and shown("2   Ampknob - Trivium Rhythm###amp2"), "two amp buttons")
+assert(shown("1   Guitar Rig 7 – Citrus###amp1") and shown("2   Ampknob - Trivium Rhythm###amp2"),
+  "two amp buttons, Guitar Rig's named after the amp in its rack")
 assert(shown("Align all amps"), "Align all amps offered")
 KEY = ImGui.Key_2; frame_once(); KEY = nil
 assert(copy.fx[2].on and not copy.fx[1].on, "key 2 switches to the Ampknob")
+-- The amp is changed inside Guitar Rig: the button follows (within 2 s).
+copy.fx[1].params = rack("Jump", "On")
+local clock = os.clock
+os.clock = function() return clock() + 10 end -- time moves on
+frame_once()
+assert(shown("1   Guitar Rig 7 – Jump###amp1"), "button follows the amp changed inside Guitar Rig")
+-- Amp switched off inside Guitar Rig: plain name.
+copy.fx[1].params = rack("Jump", "Off")
+os.clock = function() return clock() + 20 end
+frame_once()
+assert(shown("1   Guitar Rig 7###amp1"), "no amp on in the rack: just the plugin name")
+-- Renamed in REAPER: your name wins.
+copy.fx[1].renamed = "GR clean"
+os.clock = function() return clock() + 30 end
+frame_once()
+assert(shown("1   GR clean###amp1"), "renamed plugin keeps your name")
 print("plain plugins test: all passed")

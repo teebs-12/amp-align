@@ -57,6 +57,10 @@ reference stays exactly as it is, so adding a louder amp later changes nothing; 
 amp to the top of the FX chain. It uses REAPER's stock Volume Adjustment plugin, added at the end of the chain as
 "Phase Align level match" (at most ±24 dB). The copy's fader still sets the blend with the master.
 
+A **Guitar Rig** button also shows the amp loaded in its rack, for example "Guitar Rig 7 – Citrus", and follows
+along when you change amps inside Guitar Rig. Rename a plugin or container in REAPER to put your own name on its
+button.
+
 **Amps…** chooses which containers count as amps. You can also choose single plugins outside containers.
 **Align** measures only the amp that is on.
 

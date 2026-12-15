@@ -525,14 +525,62 @@ function S.short_name(name)
   return name
 end
 
-local function fx_name(tr, fx)
-  local _, n = reaper.TrackFX_GetFXName(tr, fx, "")
-  return S.short_name(n)
-end
-
 local function cfg(tr, fx, key)
   local ok, v = reaper.TrackFX_GetNamedConfigParm(tr, fx, key)
   return ok and v or ""
+end
+
+-- Guitar Rig names its parameters after the components in its rack ("Citrus On/Off", "Citrus Bass", ...). An amp
+-- is a component that is on and has both Bass and Treble controls (cabinets and effects don't). Read again at most
+-- every 2 s per plugin, so changing the amp inside Guitar Rig shows up on the button.
+local model_cache = {}
+function S.rack_amps(tr, fx)
+  local key = reaper.TrackFX_GetFXGUID(tr, fx) or tostring(fx)
+  local now = reaper.time_precise()
+  local c = model_cache[key]
+  if c and now - c.t < 2 then return c.text end
+  local comps, order, state = {}, {}, {}
+  local unused = 0
+  for p = 0, math.min(reaper.TrackFX_GetNumParams(tr, fx), 2000) - 1 do
+    local _, pn = reaper.TrackFX_GetParamName(tr, fx, p, "")
+    if pn:match("^P%d+$") then -- unassigned slots come after the rack's components
+      unused = unused + 1
+      if unused > 40 then break end
+    else
+      unused = 0
+      local comp = pn:match("^(.-) On/Off$")
+      if comp then
+        if not comps[comp] then comps[comp], order[#order + 1] = {}, comp end
+        local _, v = reaper.TrackFX_GetFormattedParamValue(tr, fx, p, "")
+        state[comp] = v
+      else
+        local c2, ctl = pn:match("^(.-) (%a+)$")
+        if c2 and (ctl == "Bass" or ctl == "Treble") then
+          comps[c2] = comps[c2] or {}
+          comps[c2][ctl] = true
+        end
+      end
+    end
+  end
+  local amps = {}
+  for _, comp in ipairs(order) do
+    if comps[comp].Bass and comps[comp].Treble and state[comp] ~= "Off" then amps[#amps + 1] = comp end
+  end
+  local text = table.concat(amps, " + ")
+  model_cache[key] = { t = now, text = text }
+  return text
+end
+
+-- A plugin's name as shown on its amp button: your own name if you renamed it in REAPER; otherwise its name, plus
+-- the amp loaded in it for Guitar Rig ("Guitar Rig 7 – Citrus").
+local function fx_name(tr, fx)
+  local _, n = reaper.TrackFX_GetFXName(tr, fx, "")
+  local name = S.short_name(n)
+  if cfg(tr, fx, "renamed_name") == "" and name:find("Guitar Rig", 1, true) then
+    local amp = S.rack_amps(tr, fx)
+    if amp ~= "" then name = name .. " – " .. amp end
+  end
+  return name
 end
 
 local function is_container(tr, fx)

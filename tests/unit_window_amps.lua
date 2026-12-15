@@ -60,6 +60,9 @@ reaper = setmetatable({
   defer = function() end, ShowConsoleMsg = function(m) io.stderr:write(m) end, ShowMessageBox = function(m) print(m) end,
   TrackList_AdjustWindows = function() end, UpdateArrange = function() end, PreventUIRefresh = function() end,
   CountTrackMediaItems = function() return 0 end,
+  TrackFX_GetNumParams = function(t, i) return #(fxat(t, i).params or {}) end,
+  TrackFX_GetParamName = function(t, i, p) return true, fxat(t, i).params[p + 1][1] end,
+  TrackFX_GetFormattedParamValue = function(t, i, p) return true, fxat(t, i).params[p + 1][2] end,
 }, { __index = function(_, k) error("reaper." .. k .. " not stubbed", 2) end })
 
 -- ImGui stub: buttons whose label contains CLICK are clicked; KEY is the key pressed.
