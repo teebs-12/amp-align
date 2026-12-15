@@ -110,7 +110,8 @@ frame_once()
 assert(shown("Ampknob - Trivium Rhythm + IR Loader"), "amp 1 labelled after its plugins")
 assert(shown("Guitar Rig 7"), "amp 2 labelled")
 assert(not shown("GTune"), "pedal outside containers is not an amp")
-assert(shown("loudest") and shown("-6.0 dB"), "loudness compared with the loudest amp")
+assert(shown("level reference") and shown("-6.0 dB"), "loudness compared with the reference (top) amp")
+assert(shown("Level match: on###level"), "Level match button says on")
 assert(shown("Align all amps"), "Align all amps offered")
 print("ok: amps listed and labelled")
 
@@ -132,9 +133,10 @@ assert(g.on and g.p[0] == 6, "key 2 -> amp 2 brought up again")
 print("ok: keys switch amps")
 
 -- Level match off, then on.
-CLICK = "Level match"; frame_once(); CLICK = nil
+CLICK = "###level"; frame_once(); CLICK = nil
 assert(not g.on, "level match off")
-CLICK = "Level match"; frame_once(); CLICK = nil
+frame_once(); assert(shown("Level match: off###level"), "button says off")
+CLICK = "###level"; frame_once(); CLICK = nil
 assert(g.on and g.p[0] == 6, "level match on again")
 print("ok: level match toggles")
 

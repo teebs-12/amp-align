@@ -50,11 +50,12 @@ Put several amps on the copy track and compare them, each lined up with the mast
 4. Press play. Click an amp, or press **1–9 / 0** with the window focused, to switch while it plays. Each amp's
    own timing, polarity and phase rotation are put in place as you switch.
 
-Each amp shows its offset, polarity, match % and how loud it is compared with the loudest amp on the track.
-**Level match** (lit blue when on) evens the amps out against each other, so the louder amp doesn't win the
-comparison. The loudest amp stays exactly as it is, and the quieter ones are brought up to it, by at most 24 dB. It
-uses REAPER's stock Volume Adjustment plugin, added at the end of the chain as "Phase Align level match". The
-copy's fader still sets the blend with the master.
+Each amp shows its offset, polarity, match % and how loud it is compared with the **level reference**: the first
+aligned amp at the top of the list (the first in the FX chain). **Level match** (green when on, red when off)
+turns every other amp up or down to the reference's level, so the louder amp doesn't win the comparison. The
+reference stays exactly as it is, so adding a louder amp later changes nothing; to pick another reference, move that
+amp to the top of the FX chain. It uses REAPER's stock Volume Adjustment plugin, added at the end of the chain as
+"Phase Align level match" (at most ±24 dB). The copy's fader still sets the blend with the master.
 
 **Amps…** chooses which containers count as amps. You can also choose single plugins outside containers.
 **Align** measures only the amp that is on.

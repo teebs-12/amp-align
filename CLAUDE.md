@@ -38,9 +38,10 @@ A REAPER ReaScript (Lua 5.4, ReaImGui 0.10 window). It aligns a copy of a track 
   plugin chosen, `-{guid}`: a container left out). Switching = enable one, bypass the others, `S.hear` the amp's row.
   Level match = stock `JS:utility/volume` renamed "Phase Align level match" (its Max Volume set to 150 so it doesn't
   clip at 0 dB); an amp's level is measured with it off and with the copy's fader divided out (`level=` in the record,
-  dB vs the master). Level match brings each amp up to the loudest amp of the same track (`A.level_gains`; the
-  loudest gets 0 dB), never down: matching to the master turned loud amps down, and the user wants amps matched
-  to each other.
+  dB vs the master). Level match matches each amp to the **reference amp**: the first amp in the amp list (FX
+  chain order, `S.amp_order`) that has a reading (`A.level_gains`; up or down, at most ±24 dB). The user's choice:
+  not the master (that turned loud amps down), not the loudest (a new louder amp would shift everything).
+  `S.records_sig` includes the amp order, so moving an amp in the chain re-reads the rows.
 - Every amp in a run starts from the track's "before Phase Align" settings (`prepare_amp`, `bases` in `S.run`).
 - Sign convention: a positive lag means the copy is late, so new offset = old offset − lag / srate.
 

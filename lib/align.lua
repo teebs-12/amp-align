@@ -132,20 +132,30 @@ function A.same_fix(a, b, srate)
   return math.abs(d) < 1e-9 and (a.phase ~= 0) == (b.phase ~= 0)
 end
 
--- Level match evens out the amps of one track against each other: the loudest stays as it is and the quieter ones
--- are brought up to it (by at most 24 dB). Sets r.gain_db (what Level match adds) and r.vs_loudest (dB compared
--- with the loudest amp) on every row that has a loudness reading.
-function A.level_gains(rows)
-  local top
+-- Level match evens out the amps of one track against a reference amp: the first amp in `order` (the amp list, top
+-- first) that has a loudness reading. The reference stays as it is; every other amp is turned up or down to its
+-- level (by at most 24 dB), so adding a louder amp later changes nothing for the others. Sets r.gain_db (what
+-- Level match adds), r.vs_ref (dB compared with the reference) and r.is_ref on every row with a reading.
+function A.level_gains(rows, order)
+  local by = {}
   for _, r in ipairs(rows) do
-    if r.level_db and (r.amp_id or "") ~= "" and (not top or r.level_db > top) then top = r.level_db end
+    if r.level_db and (r.amp_id or "") ~= "" then by[r.amp_id] = r end
+  end
+  local ref
+  for _, id in ipairs(order or {}) do
+    if by[id] then ref = by[id] break end
+  end
+  if not ref then -- no list given: the first amp in the record
+    for _, r in ipairs(rows) do
+      if by[r.amp_id or ""] == r then ref = r break end
+    end
   end
   for _, r in ipairs(rows) do
-    if top and r.level_db and (r.amp_id or "") ~= "" then
-      r.vs_loudest = r.level_db - top
-      r.gain_db = math.floor(math.min(24, top - r.level_db) * 10 + 0.5) / 10
+    if ref and by[r.amp_id or ""] == r then
+      r.vs_ref, r.is_ref = r.level_db - ref.level_db, r == ref
+      r.gain_db = math.floor(math.max(-24, math.min(24, -r.vs_ref)) * 10 + 0.5) / 10
     else
-      r.vs_loudest, r.gain_db = nil, nil
+      r.vs_ref, r.is_ref, r.gain_db = nil, nil, nil
     end
   end
 end
@@ -229,15 +239,15 @@ function A.decode_track(txt)
   return t
 end
 
--- One result row per amp, each with the shared fields filled in.
-function A.track_rows(t)
+-- One result row per amp, each with the shared fields filled in. order: the amp ids in list order (for Level match).
+function A.track_rows(t, order)
   local rows = {}
   for _, r in ipairs(t.amps) do
     r.ref_guid, r.orig, r.rot_added, r.rot_start = t.master, t.orig, t.rot_added, t.rot_start
     r.flipped = (r.fixed.phase ~= 0) ~= (t.orig.phase ~= 0)
     rows[#rows + 1] = r
   end
-  A.level_gains(rows)
+  A.level_gains(rows, order)
   return rows
 end
 

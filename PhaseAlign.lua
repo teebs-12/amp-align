@@ -1,12 +1,13 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.7.2
+-- @version 0.7.3
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
---   Level match evens the amps out against each other: the loudest amp stays as it is and the quieter ones are
---   brought up to it (it used to match every amp to the master, which turned louder amps down). Each amp's dB
---   readout now compares it with the loudest amp.
+--   Level match matches every amp to the amp at the top of the list (the first aligned amp in the FX chain): it
+--   stays as it is, the others are turned up or down to its level, so adding a louder amp later changes nothing.
+--   Each amp's dB readout compares it with that reference amp.
 --
+--   0.7.2: Level match evens the amps out against each other instead of matching them to the master.
 --   0.7.1: the track in the menu is always shown, with its Amps... button.
 --   0.7.0:
 --   Compare amps on the copy track. Put each amp (with its own pedals or cab, if it has any) in its own container
@@ -61,7 +62,8 @@ local S = require("session")
 
 local OK_COL, WARN_COL, ERR_COL, DIM_COL = 0x7FD17FFF, 0xE8B04BFF, 0xE06C6CFF, 0x9A9A9AFF
 local AMP_ON, AMP_ON_HOV = 0x2F7D3AFF, 0x3A9447FF     -- green: the amp that is playing
-local LEVEL_ON, LEVEL_ON_HOV = 0x2E5E9EFF, 0x3A70B5FF -- blue: level match on
+local LEVEL_ON, LEVEL_ON_HOV = 0x2F7D3AFF, 0x3A9447FF   -- Level match button: green when on,
+local LEVEL_OFF, LEVEL_OFF_HOV = 0x8E2F2FFF, 0xA83A3AFF -- red when off
 local AMP_KEYS = { ImGui.Key_1, ImGui.Key_2, ImGui.Key_3, ImGui.Key_4, ImGui.Key_5, ImGui.Key_6, ImGui.Key_7,
   ImGui.Key_8, ImGui.Key_9, ImGui.Key_0 }
 
@@ -196,7 +198,7 @@ local function watch_records()
   st.next_watch = now + 0.5
   if S.records_sig() ~= st.sig then
     load_rows()
-    set_status("The tracks changed outside this window (undo / redo?): read again.", WARN_COL)
+    set_status("The tracks changed outside this window (undo / redo, or the FX chain): read again.", WARN_COL)
   end
 end
 
@@ -437,7 +439,7 @@ local function toggle_level()
   reaper.Undo_EndBlock2(0, name, -1)
   pushed(name, "level")
   redraw()
-  set_status(st.level and "Level match on: every amp plays as loud as the loudest amp." or
+  set_status(st.level and "Level match on: every amp plays as loud as the amp at the top of the list." or
     "Level match off: each amp plays at its own level.", OK_COL)
 end
 
@@ -544,14 +546,15 @@ local function lit_button(label, on, col, hov, w)
 end
 
 local function level_text(r)
-  if not r.vs_loudest then return "" end
-  if r.vs_loudest > -0.05 then return "loudest" end
-  return string.format("%.1f dB", r.vs_loudest)
+  if not r.vs_ref then return "" end
+  if r.is_ref then return "level reference" end
+  return string.format("%+.1f dB", r.vs_ref)
 end
 
-local LEVEL_TIP = "How loud this amp is compared with the loudest amp on this track.\n" ..
-  "Level match brings the quieter amps up to the loudest, so you compare tones, not volume.\n" ..
-  "The loudest amp stays as it is; the track's fader still sets the blend with the master."
+local LEVEL_TIP = "How loud this amp is compared with the level reference: the first aligned amp at the top of " ..
+  "this list.\nLevel match turns every other amp up or down to the reference's level, so you compare tones, not " ..
+  "volume.\nThe reference stays as it is, and adding a louder amp later changes nothing. To pick another " ..
+  "reference, move that amp\nto the top of the track's FX chain. The track's fader still sets the blend with the master."
 
 -- The details of one result: what was done, notes, rotation, range.
 local function details(r)
@@ -622,7 +625,10 @@ local function track_block(tr, keys_here)
   end
 
   ImGui.SameLine(ctx)
-  if lit_button("Level match", st.level, LEVEL_ON, LEVEL_ON_HOV) then toggle_level() end
+  if lit_button(st.level and "Level match: on###level" or "Level match: off###level", true,
+      st.level and LEVEL_ON or LEVEL_OFF, st.level and LEVEL_ON_HOV or LEVEL_OFF_HOV) then
+    toggle_level()
+  end
   if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, LEVEL_TIP) end
   local active, n_on = S.active_amp(amps)
   if n_on > 1 then ImGui.TextColored(ctx, WARN_COL, "  More than one amp is on: click one to hear it alone.") end
@@ -644,7 +650,7 @@ local function track_block(tr, keys_here)
       if r.rot_touched and math.abs(r.rot) >= 0.5 then text = text .. string.format(", rotation %d°", math.floor(r.rot + 0.5)) end
       if r.match then text = text .. "   match " .. pct(r.match) end
       ImGui.TextColored(ctx, r.status == "weak" and WARN_COL or OK_COL, text)
-      if r.vs_loudest then
+      if r.vs_ref then
         ImGui.SameLine(ctx)
         ImGui.TextColored(ctx, DIM_COL, "   " .. level_text(r))
         if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, LEVEL_TIP) end

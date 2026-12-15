@@ -108,7 +108,7 @@ do
   H.check(d.fixed.flag == 0 and d.fixed.phase == 1 and d.flipped, "record: corrected polarity")
   H.check(d.rot == -37 and d.rot_touched and not d.rot_added, "record: rotation")
   H.near(d.level_db, 1.53, 1e-12, "record: level")
-  H.check(d.gain_db == 0 and d.vs_loudest == 0, "record: the only amp is the loudest, no level match gain")
+  H.check(d.gain_db == 0 and d.vs_ref == 0 and d.is_ref, "record: the only amp is the level reference, no gain")
   H.check(d.an == nil and d.srate == 44100, "record: measuring data not saved")
 
   -- A second amp joins; re-aligning the first replaces it; the shared original stays.
@@ -118,13 +118,24 @@ do
   local r1b = A.track_rows(A.decode_track(A.encode_track(t)))
   H.check(#r1b == 2 and r1b[1].amp_id == "{AMP-1}" and r1b[2].amp_id == "{AMP-2}", "record: two amps")
   H.check(r1b[1].rot_added and r1b[2].rot_added, "record: shared rotator flag reaches every amp")
-  H.check(r1b[1].gain_db == 0 and r1b[1].vs_loudest == 0, "record: loudest amp stays as it is")
-  H.near(r1b[2].vs_loudest, -31.53, 1e-9, "record: quieter amp compared with the loudest")
+  H.check(r1b[1].gain_db == 0 and r1b[1].is_ref, "record: first amp is the level reference")
+  H.near(r1b[2].vs_ref, -31.53, 1e-9, "record: second amp compared with the reference")
   H.check(r1b[2].gain_db == 24, "record: quieter amp brought up, by at most 24 dB")
-  local three = { { amp_id = "a", level_db = 2 }, { amp_id = "b", level_db = -1.5 }, { amp_id = "c" }, { amp_id = "", level_db = 9 } }
-  A.level_gains(three)
-  H.check(three[1].gain_db == 0 and three[2].gain_db == 3.5 and three[3].gain_db == nil and three[4].gain_db == nil,
-    "level gains: up to the loudest amp; amps without a reading, and whole-track results, get none")
+  -- The reference is the first amp of the list that has a reading; louder amps are turned down, quieter ones up.
+  local function rows() return { { amp_id = "a", level_db = 2 }, { amp_id = "b", level_db = -1.5 }, { amp_id = "c" },
+    { amp_id = "d", level_db = 40 }, { amp_id = "", level_db = 9 } } end
+  local x = rows()
+  A.level_gains(x, { "c", "b", "a", "d" })
+  H.check(x[2].is_ref and x[2].gain_db == 0, "level reference: first amp in the list with a reading (c has none)")
+  H.check(x[1].gain_db == -3.5 and x[1].vs_ref == 3.5, "louder amp turned down to the reference")
+  H.check(x[4].gain_db == -24, "much louder amp turned down by at most 24 dB")
+  H.check(x[3].gain_db == nil and x[5].gain_db == nil, "no reading / whole-track result: no gain")
+  local y = rows()
+  A.level_gains(y, { "a", "b", "c", "d" })
+  H.check(y[1].is_ref and y[2].gain_db == 3.5, "quieter amp brought up to the reference")
+  local z = rows()
+  A.level_gains(z, { "a", "b", "c", "d", "new" })
+  H.check(z[1].is_ref, "adding an amp at the end doesn't change the reference")
   local again = { amp_id = "{AMP-1}", ref_guid = "{MASTER-GUID}", orig = orig, fixed = { offset = 0, flag = 0, phase = 0 } }
   t = A.track_put(t, again)
   H.check(#t.amps == 2, "record: re-aligned amp replaced, not added")

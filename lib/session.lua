@@ -593,6 +593,13 @@ function S.amps(tr)
   return out
 end
 
+-- The amp ids in list order (the order of the FX chain).
+function S.amp_order(tr)
+  local ids = {}
+  for _, a in ipairs(S.amps(tr)) do ids[#ids + 1] = a.id end
+  return ids
+end
+
 -- The amp that is on (the first, if several are), and how many are on.
 function S.active_amp(amps)
   local first, n = nil, 0
@@ -679,7 +686,7 @@ function S.track_rows(tr)
   local _, txt = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
   local t = txt ~= "" and A.decode_track(txt) or nil
   if not t then return {} end
-  local rows = A.track_rows(t)
+  local rows = A.track_rows(t, S.amp_order(tr))
   for _, r in ipairs(rows) do r.clone_guid = reaper.GetTrackGUID(tr) end
   return rows
 end
@@ -694,7 +701,7 @@ function S.load_records(master)
     local _, txt = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
     local t = txt ~= "" and tr ~= master and A.decode_track(txt) or nil
     if t and t.master == mg then
-      for _, r in ipairs(A.track_rows(t)) do
+      for _, r in ipairs(A.track_rows(t, S.amp_order(tr))) do
         r.clone_guid, r.clone_label, r.ref_label = reaper.GetTrackGUID(tr), S.track_label(tr), S.track_label(master)
         r.loaded = true
         out[#out + 1] = r
@@ -743,7 +750,10 @@ function S.records_sig()
     local tr = reaper.GetTrack(0, i)
     local _, txt = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
     local _, ch = reaper.GetSetMediaTrackInfo_String(tr, CHOICES, "", false)
-    if txt ~= "" or ch ~= "" then parts[#parts + 1] = reaper.GetTrackGUID(tr) .. "\n" .. ch .. "\n" .. txt end
+    if txt ~= "" or ch ~= "" then
+      local order = txt ~= "" and table.concat(S.amp_order(tr), " ") or ""
+      parts[#parts + 1] = reaper.GetTrackGUID(tr) .. "\n" .. ch .. "\n" .. order .. "\n" .. txt
+    end
   end
   return table.concat(parts, "\n--\n")
 end
