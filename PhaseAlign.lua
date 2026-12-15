@@ -1,8 +1,12 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.5.0
+-- @version 0.6.0
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
+--   Reset button: puts the aligned track back as it was before Phase Align (offset, polarity, and the Phase Rotator
+--   it added) and forgets the result, so you can start again after changing amps, plugins or pedals.
+--
+--   0.5.0: results are saved in the project, on each aligned track.
 --   Results are saved in the project, on each aligned track.
 --   - Reopening Phase Align from the master shows its earlier results again, and A/B still compares with how
 --     the track was before it was first aligned (also after closing and reopening the project).
@@ -252,6 +256,19 @@ local function undo()
   end
 end
 
+local function reset()
+  if #st.results == 0 then return end
+  local name, n = S.reset(st.results)
+  pushed(name, "reset")
+  st.results, st.hearing = {}, "fixed"
+  if n == 0 then
+    set_status("Nothing to reset: the tracks are gone.", WARN_COL)
+  else
+    set_status((n == 1 and "Reset: the track is" or "Reset: the tracks are") ..
+      " back as before Phase Align. Pick a track to start again.", OK_COL)
+  end
+end
+
 local function pct(v) return string.format("%d %%", math.floor(v * 100 + 0.5)) end
 
 -- Match vs. slider angle, for the little graph (recomputed only when something it depends on changes).
@@ -428,6 +445,12 @@ local function frame()
         if #jobs > 0 then queue(jobs) end
       end
       if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Measure again, e.g. after changing the tone") end
+      ImGui.SameLine(ctx)
+      if ImGui.Button(ctx, "Reset") then reset() end
+      if ImGui.IsItemHovered(ctx) then
+        ImGui.SetTooltip(ctx, "Start again from a clean slate: put the track back as it was before Phase Align " ..
+          "(offset, polarity,\nand the Phase Rotator it added) and forget the result. Undo brings it back.")
+      end
       ImGui.SameLine(ctx)
       if ImGui.Button(ctx, "Undo") then undo() end
       ImGui.SameLine(ctx)

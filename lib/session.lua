@@ -526,6 +526,38 @@ function S.load_records(master)
   return out
 end
 
+-- Reset: put each row's track back as it was before Phase Align (offset, polarity, and the Phase Rotator: removed
+-- if Phase Align added it, otherwise back to how it was found) and forget its saved result, so the next Align
+-- starts from scratch. One undo point; returns its name.
+function S.reset(rows)
+  reaper.Undo_BeginBlock2(0)
+  reaper.PreventUIRefresh(1)
+  local nums = {}
+  for _, r in ipairs(rows) do
+    local clone = S.track_by_guid(r.clone_guid)
+    if clone then
+      if r.orig then S.write_fix(clone, r.orig) end
+      local fx = S.find_rotator(clone)
+      if fx then
+        if r.rot_added then
+          reaper.TrackFX_Delete(clone, fx)
+        elseif r.rot_start then
+          reaper.TrackFX_SetEnabled(clone, fx, r.rot_start.on)
+          reaper.TrackFX_SetParam(clone, fx, 0, r.rot_start.v)
+        end
+      end
+      reaper.GetSetMediaTrackInfo_String(clone, RECORD, "", true)
+      nums[#nums + 1] = tostring(S.track_number(clone))
+    end
+  end
+  reaper.PreventUIRefresh(-1)
+  local name = "Phase Align: reset " .. (#nums == 1 and "track " or "tracks ") .. table.concat(nums, ", ")
+  reaper.Undo_EndBlock2(0, name, -1)
+  reaper.TrackList_AdjustWindows(false)
+  reaper.UpdateArrange()
+  return name, #nums
+end
+
 -- A fingerprint of every record in the project: it changes when REAPER's undo / redo puts back an earlier state.
 function S.records_sig()
   local parts = {}
