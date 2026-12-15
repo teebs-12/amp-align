@@ -107,7 +107,8 @@ correction, which is what plugins with a "spectral" mode do.
 
 ## Install
 
-Requires REAPER 6.20 or later (track playback offset) and ReaImGui 0.10 or later.
+Requires REAPER 6.20 or later (track playback offset) and ReaImGui 0.10 or later. Comparing amps in containers
+needs REAPER 7.06 or later.
 
 **With [ReaPack](https://reapack.com)** (later updates arrive with Extensions → ReaPack → Synchronize packages):
 
