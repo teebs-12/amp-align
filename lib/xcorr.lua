@@ -1,4 +1,4 @@
--- Phase Align: how far, and with which polarity, one signal is shifted against another.
+-- Amp Align: how far, and with which polarity, one signal is shifted against another.
 -- Cross-correlation averaged over windows (FFT), peak found within ±max_lag, refined to a fraction of a sample.
 -- Plain Lua, no REAPER calls: unit-tested outside REAPER.
 

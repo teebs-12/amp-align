@@ -1,5 +1,5 @@
 -- A clean copy track with plain plugins (no containers, nothing aligned), like after Reset: Amps... must be there.
--- Stand-in REAPER + ImGui: runs PhaseAlign.lua's window code on a copy track with two amp containers.
+-- Stand-in REAPER + ImGui: runs AmpAlign.lua's window code on a copy track with two amp containers.
 local LIB = "./"
 local function T(n, name, fx) return { guid = "{T" .. n .. "}", name = name, fx = fx or {}, ext = {},
   info = { D_PLAY_OFFSET = 0, I_PLAY_OFFSET_FLAG = 1, B_PHASE = 0, IP_TRACKNUMBER = n, D_VOL = 1 } } end
@@ -111,7 +111,7 @@ local function rack(amp, amp_on)
 end
 copy.fx[1].params = rack("Citrus", "On")
 master.sel = true -- launched from the master
-local chunk = assert(loadfile(LIB .. "PhaseAlign.lua"))
+local chunk = assert(loadfile(LIB .. "AmpAlign.lua"))
 local captured
 reaper.defer = function(f) captured = captured or f end
 chunk()
@@ -156,7 +156,7 @@ os.clock = function() return clock() + 40 end -- past the name caches
 master.sel = true
 local S = require("session")
 local calls = {}
-S.add_pedal = function(tr, amp_id, pedal_id) calls[#calls + 1] = { tr, amp_id, pedal_id } return "Phase Align: add pedal", "{NEWC}" end
+S.add_pedal = function(tr, amp_id, pedal_id) calls[#calls + 1] = { tr, amp_id, pedal_id } return "Amp Align: add pedal", "{NEWC}" end
 RCLICK = "Guitar Rig 7"; frame_once(); RCLICK = nil
 assert(BROWSER, "FX browser opened")
 assert(copy.sel and not master.sel, "the copy is selected while waiting, so a double-click adds there")

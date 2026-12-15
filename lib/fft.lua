@@ -1,4 +1,4 @@
--- Phase Align: in-place radix-2 complex FFT on two plain Lua arrays (real and imaginary parts, 1-based).
+-- Amp Align: in-place radix-2 complex FFT on two plain Lua arrays (real and imaginary parts, 1-based).
 -- Plans (bit-reversal table and twiddles) are cached per size. No REAPER calls: unit-tested outside REAPER.
 
 local M = {}

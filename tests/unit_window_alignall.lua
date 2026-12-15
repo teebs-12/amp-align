@@ -1,5 +1,5 @@
 -- Align all amps on a stand-in REAPER with synthetic amps of known delay, polarity and loudness.
--- Stand-in REAPER + ImGui: runs PhaseAlign.lua's window code on a copy track with two amp containers.
+-- Stand-in REAPER + ImGui: runs AmpAlign.lua's window code on a copy track with two amp containers.
 local LIB = "./"
 local function T(n, name, fx) return { guid = "{T" .. n .. "}", name = name, fx = fx or {}, ext = {},
   info = { D_PLAY_OFFSET = 0, I_PLAY_OFFSET_FLAG = 1, B_PHASE = 0, IP_TRACKNUMBER = n, D_VOL = 1 } } end
@@ -99,7 +99,7 @@ local SR = 48000
 local dry = H.guitar(SR, 65536, 7)
 local AMP = { ["{C1}"] = { delay = 30, pol = -1, gain = 2 }, ["{C2}"] = { delay = 50, pol = 1, gain = 0.5 } }
 local renders = 0
-local chunk = assert(loadfile(LIB .. "PhaseAlign.lua"))
+local chunk = assert(loadfile(LIB .. "AmpAlign.lua"))
 local captured
 reaper.defer = function(f) captured = captured or f end
 chunk()
@@ -113,7 +113,7 @@ S.render = function(tr, t0, t1)
   local off = Am.effective_offset(tr.info.D_PLAY_OFFSET, tr.info.I_PLAY_OFFSET_FLAG, SR) * SR
   local g = amp.gain * (tr.info.B_PHASE ~= 0 and -1 or 1) * amp.pol
   for _, f in ipairs(tr.fx) do
-    if f.renamed == "Phase Align level match" and f.on then g = g * 10 ^ (f.p[0] / 20) end
+    if f.renamed == "Amp Align level match" and f.on then g = g * 10 ^ (f.p[0] / 20) end
   end
   local out = H.delay(dry, amp.delay + off)
   for i = 1, #out do out[i] = out[i] * g end
@@ -133,15 +133,15 @@ print(string.format("amp 2: offset %.3f samples, phase %d, level %+.2f dB, match
 assert(math.abs(a1.fixed.offset * SR + 30) < 0.3 and a1.fixed.phase == 1 and a1.flipped, "amp 1: -30 samples, flipped")
 assert(math.abs(a2.fixed.offset * SR + 50) < 0.3 and a2.fixed.phase == 0 and not a2.flipped, "amp 2: -50 samples")
 assert(math.abs(a1.level_db - 6.02) < 0.2 and math.abs(a2.level_db + 6.02) < 0.2, "levels")
-assert(t.orig.offset == 0 and t.orig.flag == 1 and t.orig.phase == 0, "shared original = before Phase Align")
+assert(t.orig.offset == 0 and t.orig.flag == 1 and t.orig.phase == 0, "shared original = before Amp Align")
 assert(copy.fx[2].on and not copy.fx[3].on, "back on amp 1 (the one that was on)")
 assert(math.abs(copy.info.D_PLAY_OFFSET * SR + 30) < 0.3 and copy.info.B_PHASE == 1, "amp 1's alignment in place")
-local gfx; for _, f in ipairs(copy.fx) do if f.renamed == "Phase Align level match" then gfx = f end end
+local gfx; for _, f in ipairs(copy.fx) do if f.renamed == "Amp Align level match" then gfx = f end end
 assert(not gfx or not gfx.on, "amp 1 is the loudest: Level match adds nothing")
 print("undo point: " .. undo[#undo])
 -- Switch to amp 2: its own alignment, brought up 12 dB to amp 1's level.
 KEY = ImGui.Key_2; frame_once(); KEY = nil
-for _, f in ipairs(copy.fx) do if f.renamed == "Phase Align level match" then gfx = f end end
+for _, f in ipairs(copy.fx) do if f.renamed == "Amp Align level match" then gfx = f end end
 assert(copy.fx[3].on and math.abs(copy.info.D_PLAY_OFFSET * SR + 50) < 0.3 and copy.info.B_PHASE == 0, "amp 2 alignment")
 assert(gfx and gfx.on and math.abs(gfx.p[0] - 12.04) < 0.15, "amp 2 brought up about 12 dB")
 -- Both now play lined up and equally loud (as loud as amp 1, 6 dB above the master).

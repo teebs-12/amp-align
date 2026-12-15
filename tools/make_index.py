@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Write index.xml, the ReaPack repository index, from the header of PhaseAlign.lua.
+"""Write index.xml, the ReaPack repository index, from the header of AmpAlign.lua.
 
 Run it after committing and pushing the release (the index points at the files of that commit):
     python3 -I tools/make_index.py
-then commit and push index.xml. Users add https://github.com/teebs-12/phase-align/raw/main/index.xml in
+then commit and push index.xml. Users add https://github.com/teebs-12/amp-align/raw/main/index.xml in
 ReaPack > Import repositories. Versions already in index.xml are kept; the header's @version is added or replaced.
 
 ReaPack installs the script to Scripts/<INDEX_NAME>/<CATEGORY>/ and [effect] files to Effects/<INDEX_NAME>/<CATEGORY>/.
@@ -18,10 +18,10 @@ import sys
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-REPO_URL = "https://github.com/teebs-12/phase-align"
-INDEX_NAME = "teebs-12 Phase Align"
+REPO_URL = "https://github.com/teebs-12/amp-align"
+INDEX_NAME = "teebs-12 Amp Align"
 CATEGORY = "Audio"
-MAIN = "PhaseAlign.lua"
+MAIN = "AmpAlign.lua"
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -115,9 +115,14 @@ def main():
     else:
         index = ET.Element("index", version="1", name=INDEX_NAME)
     index.set("commit", commit)
+    index.set("name", INDEX_NAME)
     cat = index.find("category[@name='%s']" % CATEGORY)
     if cat is None:
         cat = ET.SubElement(index, "category", name=CATEGORY)
+    for other in cat.findall("reapack"):  # a package under an old script name (PhaseAlign.lua before 0.8.0)
+        if other.get("name") != MAIN:
+            cat.remove(other)
+            print("removed old package " + other.get("name"))
     pkg = cat.find("reapack[@name='%s']" % MAIN)
     if pkg is None:
         pkg = ET.SubElement(cat, "reapack", name=MAIN, type="script")
@@ -134,9 +139,10 @@ def main():
             pkg.remove(old)
     pkg.append(ver)
     imeta = index.find("metadata")
-    if imeta is None:
-        imeta = ET.SubElement(index, "metadata")
-        ET.SubElement(imeta, "link", rel="website").text = REPO_URL
+    if imeta is not None:
+        index.remove(imeta)
+    imeta = ET.SubElement(index, "metadata")
+    ET.SubElement(imeta, "link", rel="website").text = REPO_URL
 
     ET.indent(index, space="  ")
     ET.ElementTree(index).write(path, encoding="utf-8", xml_declaration=True)

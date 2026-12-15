@@ -1,4 +1,4 @@
--- Phase Align: decisions that need no REAPER calls (unit-tested outside REAPER).
+-- Amp Align: decisions that need no REAPER calls (unit-tested outside REAPER).
 --   * which track is the reference for each selected clone
 --   * the track playback offset maths and its sign convention
 --   * whether a measurement is good enough to act on, and how to say what was done

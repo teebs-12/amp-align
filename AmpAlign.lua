@@ -1,8 +1,12 @@
--- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.7.8
+-- @description Amp Align: blend guitar amp tones in phase: line up a duplicated guitar track's timing, polarity and phase with the original, and compare amps
+-- @version 0.8.0
 -- @author teebs-12
--- @link https://github.com/teebs-12/phase-align
+-- @link https://github.com/teebs-12/amp-align
 -- @changelog
+--   Phase Align is now Amp Align, a script for blending guitar amp tones. It works as before.
+--   - Projects aligned with Phase Align keep their results, and its level match plugin is taken over.
+--   - If you had Phase Align from this repository: uninstall it, and run "Script: AmpAlign.lua" from now on.
+--
 --   Compare amps on the copy track, each one lined up with the master.
 --   - Each amp choice lives in its own container with its own pedals, so you can shape every tone to taste first,
 --     then blend it with the master in phase. Containers are amp choices by themselves; Amps... also picks single
@@ -11,32 +15,39 @@
 --     or press 1-9 / 0, to switch while playing: each amp's own timing, polarity and phase rotation go in.
 --   - Align (the amp that is on), Align all amps, and an Align button on any amp marked "changed since aligned"
 --     (a pedal in its container was added, removed or switched).
---   - Right-click an amp button to add a pedal in front of it: pick it in REAPER's FX browser and Phase Align puts
+--   - Right-click an amp button to add a pedal in front of it: pick it in REAPER's FX browser and Amp Align puts
 --     it in that amp's container (a plain amp plugin is wrapped in a container named after it).
 --   - Level match (green on / red off): every amp plays as loud as the amp at the top of the list, so the louder
 --     one doesn't win the comparison. The copy's fader still sets the blend.
 --   Also new since 0.4.0:
---   - Results are saved in the project and shown again when you reopen Phase Align; REAPER's undo / redo is followed.
+--   - Results are saved in the project and shown again when you reopen Amp Align; REAPER's undo / redo is followed.
 --   - Reset: a clean slate for the copy (offset off, polarity normal, Phase Rotator and level match removed).
 --   - Undo goes back one step and says so.
 -- @about
---   Duplicate a track and put a different amp or plugin on the copy. Select the original (the master) and run
---   Phase Align, then pick the track to line up to it (the one under the master is offered first). It renders
---   both tracks with their FX in the background, works out how far the copy is early or late and whether its
---   polarity is flipped, and fixes that with the copy's track playback offset and polarity button. A phase
---   rotation slider shows the match live while you drag. Then press play and listen; the A/B button compares
---   with how it was.
+--   For guitarists who blend two amp tones from one performance.
 --
---   Compare amps on the copy: each amp choice lives in its own container with its own pedals in front, so you can
---   mould every tone to taste first, then blend it with the master in phase. Phase Align lines up each amp's
---   timing, polarity and phase rotation, gives each a lit button (keys 1-9 / 0) to switch while playing, and Level
---   match keeps the comparison fair.
+--   Record a guitar, duplicate the track and put a different amp sim, cab IR or re-amp chain on the copy. The copy
+--   now comes out a little early or late (latency a plugin doesn't report, a cab IR with pre-delay), and sometimes
+--   with its polarity flipped. Blended with the original, the guitars thin out, lose low end and comb-filter.
+--
+--   Select the original guitar (the master) and run Amp Align, then pick the copy (the track under the master is
+--   offered first). It renders both tracks with their FX in the background, works out how far the copy is early
+--   or late and whether its polarity is flipped, and fixes that with the copy's track playback offset and polarity
+--   button. A phase rotation slider shows the match live while you drag. Then press play and listen; the A/B
+--   button compares with how it was.
+--
+--   Compare amps on the copy: each amp lives in its own container with its own pedals in front, so you can mould
+--   every tone to taste first, then blend it with the master in phase. Amp Align lines up each amp's timing,
+--   polarity and phase rotation, gives each a lit button (keys 1-9 / 0) to switch while playing, and Level match
+--   keeps the comparison fair.
+--
+--   Formerly Phase Align.
 --
 --   Requires REAPER 6.20+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions); containers need REAPER 7.06+.
 -- @provides
 --   [nomain] lib/*.lua
 
-local SCRIPT_NAME = "Phase Align"
+local SCRIPT_NAME = "Amp Align"
 
 local function fail(msg) reaper.ShowMessageBox(msg, SCRIPT_NAME, 0) end
 
@@ -100,7 +111,7 @@ local function amps_of(tr)
   local c = st.amp_cache[g]
   local now = reaper.time_precise()
   if not c or now - c.t > 0.3 then
-    pcall(S.name_containers, tr) -- keep the names of Phase Align's containers up to date in REAPER
+    pcall(S.name_containers, tr) -- keep the names of Amp Align's containers up to date in REAPER
     c = { t = now, list = S.amps(tr) }
     st.amp_cache[g] = c
   end
@@ -115,7 +126,7 @@ local function row_for(g, amp_id)
   end
 end
 
--- Any saved result on the track: they all share its "before Phase Align" settings.
+-- Any saved result on the track: they all share its "before Amp Align" settings.
 local function base_for(g)
   for _, r in ipairs(st.results) do
     if r.clone_guid == g and r.orig and r.fixed then return r end
@@ -238,7 +249,7 @@ local function refresh_candidates()
   end
 end
 
--- The master is the track Phase Align was launched from (the selected one); "Use selected track" re-reads it.
+-- The master is the track Amp Align was launched from (the selected one); "Use selected track" re-reads it.
 local function pick_master()
   local tr = reaper.GetSelectedTrack(0, 0)
   if not tr then
@@ -275,7 +286,7 @@ local function set_hearing(which)
   redraw()
 end
 
--- What an amp with no result yet plays: the track as it was before Phase Align.
+-- What an amp with no result yet plays: the track as it was before Amp Align.
 local function unaligned(g, amp_id, base)
   return { clone_guid = g, amp_id = amp_id, orig = base.orig, rot_added = base.rot_added, rot_start = base.rot_start }
 end
@@ -382,7 +393,7 @@ local function run_pending()
   local good, results, undo_name = pcall(S.run, p.jobs, p.finish)
   if not good then
     set_status("Error: " .. tostring(results), ERR_COL)
-    reaper.ShowConsoleMsg("Phase Align error: " .. tostring(results) .. "\n")
+    reaper.ShowConsoleMsg("Amp Align error: " .. tostring(results) .. "\n")
     load_rows()
     return
   end
@@ -422,10 +433,10 @@ local function undo()
     reaper.Undo_DoUndo2(0)
     table.remove(st.undo_stack)
     load_rows()
-    set_status("Undone (one step): " .. last.name:gsub("^Phase Align: ", "") ..
+    set_status("Undone (one step): " .. last.name:gsub("^Amp Align: ", "") ..
       ". For a clean slate, use Reset.", OK_COL)
   else
-    set_status("Nothing to undo here: other changes came after Phase Align (use REAPER's undo).", WARN_COL)
+    set_status("Nothing to undo here: other changes came after Amp Align (use REAPER's undo).", WARN_COL)
   end
 end
 
@@ -450,7 +461,7 @@ local function toggle_level()
     local r, active = current_row(tr)
     if r and active then S.hear(r, st.hearing, st.level) end
   end
-  local name = "Phase Align: level match " .. (st.level and "on" or "off")
+  local name = "Amp Align: level match " .. (st.level and "on" or "off")
   reaper.Undo_EndBlock2(0, name, -1)
   pushed(name, "level")
   redraw()
@@ -476,7 +487,7 @@ local function ensure_direction(r)
   if sign then return sign end
   set_status("Checking which way the Phase Rotator turns (one time only)…", WARN_COL)
   local good, err = S.calibrate(r)
-  pushed("Phase Align: add Phase Rotator", "rot")
+  pushed("Amp Align: add Phase Rotator", "rot")
   if not good then
     set_status("Phase rotation unavailable: " .. tostring(err), ERR_COL)
     r.rot_error = err
@@ -799,7 +810,7 @@ local function frame()
     ImGui.AlignTextToFramePadding(ctx)
     if valid(st.master) then
       ImGui.Text(ctx, "Master: " .. S.track_label(st.master))
-      if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "The track Phase Align was launched from. It is never changed.") end
+      if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "The track Amp Align was launched from. It is never changed.") end
     else
       ImGui.TextColored(ctx, WARN_COL, "Master: none")
     end
@@ -881,7 +892,7 @@ local function frame()
         ImGui.SameLine(ctx)
         if ImGui.Button(ctx, "Undo") then undo() end
         if ImGui.IsItemHovered(ctx) then
-          ImGui.SetTooltip(ctx, "Undo Phase Align's last change (one step). For a clean slate, use Reset.")
+          ImGui.SetTooltip(ctx, "Undo Amp Align's last change (one step). For a clean slate, use Reset.")
         end
         ImGui.SameLine(ctx)
         if ImGui.Button(ctx, "Close") then open = false end
@@ -908,11 +919,11 @@ local function loop()
   local wgood, werr = pcall(watch_records)
   if not wgood and not st.watch_failed then
     st.watch_failed = true
-    reaper.ShowConsoleMsg("Phase Align error: " .. tostring(werr) .. "\n")
+    reaper.ShowConsoleMsg("Amp Align error: " .. tostring(werr) .. "\n")
   end
   local good, open = pcall(frame)
   if not good then
-    reaper.ShowConsoleMsg("Phase Align error: " .. tostring(open) .. "\n")
+    reaper.ShowConsoleMsg("Amp Align error: " .. tostring(open) .. "\n")
     return
   end
   if open then reaper.defer(loop) end

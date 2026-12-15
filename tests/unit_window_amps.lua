@@ -1,5 +1,5 @@
 -- The window with amps, on a stand-in REAPER: labels, switching by click and key, level match, A/B, Amps..., Reset.
--- Stand-in REAPER + ImGui: runs PhaseAlign.lua's window code on a copy track with two amp containers.
+-- Stand-in REAPER + ImGui: runs AmpAlign.lua's window code on a copy track with two amp containers.
 local LIB = "./"
 local function T(n, name, fx) return { guid = "{T" .. n .. "}", name = name, fx = fx or {}, ext = {},
   info = { D_PLAY_OFFSET = 0, I_PLAY_OFFSET_FLAG = 1, B_PHASE = 0, IP_TRACKNUMBER = n, D_VOL = 1 } } end
@@ -101,7 +101,7 @@ copy.ext["P_EXT:PhaseAlign_record"] = A.encode_track({ master = "{T1}", orig = o
     change_s = -0.0001, match = 0.64, fixed = { offset = -0.0001, flag = 0, phase = 0 }, rot = 0, level_db = 0 } } })
 copy.info.D_PLAY_OFFSET, copy.info.I_PLAY_OFFSET_FLAG, copy.info.B_PHASE = -0.00007, 0, 1
 
-local chunk = assert(loadfile(LIB .. "PhaseAlign.lua"))
+local chunk = assert(loadfile(LIB .. "AmpAlign.lua"))
 -- expose the window's locals through debug: run main chunk, then grab frame via upvalue of loop
 local captured
 reaper.defer = function(f) captured = captured or f end
@@ -123,7 +123,7 @@ CLICK = "Guitar Rig 7"; frame_once(); CLICK = nil
 assert(copy.fx[3].on and not copy.fx[2].on and copy.fx[1].on, "amp 2 on, amp 1 off, pedal stays on")
 assert(copy.info.B_PHASE == 0 and math.abs(copy.info.D_PLAY_OFFSET + 0.0001) < 1e-12, "amp 2 alignment")
 local g = copy.fx[#copy.fx]
-assert(g.renamed == "Phase Align level match" and g.on and g.p[0] == 6 and g.p[1] == 150, "amp 2 up +6 dB, no ceiling")
+assert(g.renamed == "Amp Align level match" and g.on and g.p[0] == 6 and g.p[1] == 150, "amp 2 up +6 dB, no ceiling")
 print("ok: click switches amp, quieter amp brought up")
 
 -- Key 1: back to amp 1 (the loudest): its alignment, and no level change.
@@ -134,6 +134,14 @@ assert(not g.on, "loudest amp: level match adds nothing")
 KEY = ImGui.Key_2; frame_once(); KEY = nil
 assert(g.on and g.p[0] == 6, "key 2 -> amp 2 brought up again")
 print("ok: keys switch amps")
+
+-- A level match stage from before the rename ("Phase Align level match") is taken over, not doubled.
+local nfx = #copy.fx
+g.renamed = "Phase Align level match"
+KEY = ImGui.Key_1; frame_once(); KEY = nil
+KEY = ImGui.Key_2; frame_once(); KEY = nil
+assert(#copy.fx == nfx and g.on and g.p[0] == 6 and g.renamed == "Amp Align level match", "old level stage reused")
+print("ok: level match from Phase Align taken over")
 
 -- Level match off, then on.
 CLICK = "###level"; frame_once(); CLICK = nil
@@ -165,7 +173,7 @@ frame_once()
 assert(shown("changed since aligned"), "note after the container changed")
 local runs = {}
 local real_run = S.run
-S.run = function(jobs, finish) runs[#runs + 1] = jobs return {}, "Phase Align: test" end
+S.run = function(jobs, finish) runs[#runs + 1] = jobs return {}, "Amp Align: test" end
 KEY = ImGui.Key_1; frame_once(); KEY = nil -- listening to amp 1
 CLICK = "Align###one2"; frame_once(); CLICK = nil
 frame_once(); frame_once(); frame_once()
@@ -175,7 +183,7 @@ table.remove(copy.fx[3].kids, 1)
 os.clock = function() return clock() + 200 end
 print("ok: Align one changed amp")
 
--- A container Phase Align made (it knows the amp inside) gets the amp's name in REAPER too; the button shows the
+-- A container Amp Align made (it knows the amp inside) gets the amp's name in REAPER too; the button shows the
 -- pedals after it; a name you give it yourself is kept.
 copy.ext["P_EXT:PhaseAlign_amps"] = "@{C2}{VST3: Guitar Rig 7 (Native Instruments)}"
 os.clock = function() return clock() + 300 end
@@ -219,6 +227,6 @@ print("ok: Amps... choices")
 -- Reset: clean slate, level stage gone, record gone, containers stay.
 CLICK = "Reset"; frame_once(); CLICK = nil
 assert(copy.info.B_PHASE == 0 and copy.info.D_PLAY_OFFSET == 0, "reset offset/polarity")
-for _, f in ipairs(copy.fx) do assert(f.renamed ~= "Phase Align level match", "level stage removed") end
+for _, f in ipairs(copy.fx) do assert(f.renamed ~= "Amp Align level match", "level stage removed") end
 assert((copy.ext["P_EXT:PhaseAlign_record"] or "") == "" and #copy.fx == 3, "record gone, containers stay")
 print("mock amps test: all passed")

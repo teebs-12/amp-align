@@ -1,4 +1,4 @@
--- Phase Align: everything that talks to REAPER.
+-- Amp Align: everything that talks to REAPER.
 --   * pick clones and references from the track selection
 --   * render a track (with its FX, after its fader) to a temporary stem, read it, delete the stem
 --   * measure, set the clone's playback offset and polarity, check again
@@ -427,7 +427,7 @@ function S.calibrate(r)
   S.save_record(r)
   restore_state(st)
   reaper.PreventUIRefresh(-1)
-  reaper.Undo_EndBlock2(0, "Phase Align: add Phase Rotator", -1)
+  reaper.Undo_EndBlock2(0, "Amp Align: add Phase Rotator", -1)
   if not ok then return nil, tostring(res) end
   return res, why
 end
@@ -449,7 +449,7 @@ function S.set_rotation(r, v)
 end
 
 function S.commit_rotation(r)
-  local name = string.format("Phase Align: Phase Rotator on %s at %d°", r.clone_label, math.floor(r.rot + 0.5))
+  local name = string.format("Amp Align: Phase Rotator on %s at %d°", r.clone_label, math.floor(r.rot + 0.5))
   S.save_record(r)
   reaper.Undo_OnStateChangeEx2(0, name, -1, -1)
   return name
@@ -473,7 +473,7 @@ function S.best_rotation(r, sign)
   r.shift = l
   r.fixed = S.read_fix(clone)
   S.save_record(r)
-  local name = string.format("Phase Align: best phase rotation on %s (%d°)", r.clone_label, math.floor(v + 0.5))
+  local name = string.format("Amp Align: best phase rotation on %s (%d°)", r.clone_label, math.floor(v + 0.5))
   reaper.Undo_EndBlock2(0, name, -1)
   reaper.TrackList_AdjustWindows(false)
   return name
@@ -493,7 +493,7 @@ function S.predicted(r, v, sign)
 end
 
 -- The Phase Rotator as r should have it: the amp's own angle if it was turned for that amp, otherwise as it was
--- before Phase Align (switched off again if Phase Align added it).
+-- before Amp Align (switched off again if Amp Align added it).
 local function rotator_for(clone, r, which)
   local fx = S.find_rotator(clone)
   if not fx then return end
@@ -508,7 +508,7 @@ local function rotator_for(clone, r, which)
   end
 end
 
--- A/B: "orig" = as before Phase Align, "fixed" = with its corrections (a row with no result yet: as before).
+-- A/B: "orig" = as before Amp Align, "fixed" = with its corrections (a row with no result yet: as before).
 -- level: with Level match on, the amp is brought up to the loudest amp's level (the same in A and B, so A/B
 -- compares only the alignment).
 function S.hear(r, which, level)
@@ -535,9 +535,11 @@ end
 -- the chain (pedals in front, a shared cab) stays as it is.
 
 -- "+{guid}" = plugin chosen as an amp, "-{guid}" = container left out, "@{container}{amp}" = the amp plugin inside a
--- container Phase Align made (pedals go in front of it, and the button is named after it).
+-- container Amp Align made (pedals go in front of it, and the button is named after it).
 local CHOICES = "P_EXT:PhaseAlign_amps"
-local GAIN_NAME = "Phase Align level match"
+local GAIN_NAME = "Amp Align level match"
+local OLD_GAIN_NAME = "Phase Align level match" -- its name before the script was renamed (0.8.0)
+local function is_gain_name(n) return n == GAIN_NAME or n == OLD_GAIN_NAME end
 
 local PREFIXES = { "VST3i", "VST3", "VSTi", "VST2", "VST", "AUi", "AU", "JSFX", "JS", "CLAPi", "CLAP", "LV2i", "LV2",
   "DXi", "DX" }
@@ -617,7 +619,7 @@ local function is_container(tr, fx)
 end
 
 local function is_ours(tr, fx)
-  return cfg(tr, fx, "renamed_name") == GAIN_NAME or cfg(tr, fx, "fx_ident"):find("phase_adjust", 1, true) ~= nil
+  return is_gain_name(cfg(tr, fx, "renamed_name")) or cfg(tr, fx, "fx_ident"):find("phase_adjust", 1, true) ~= nil
 end
 
 -- The plugins inside a top-level container: { { addr, id, name, on } } in chain order.
@@ -633,9 +635,9 @@ local function children(tr, fx)
   return out
 end
 
--- A container is named after the plugins in it (or its own name, if you renamed it). When Phase Align made it
+-- A container is named after the plugins in it (or its own name, if you renamed it). When Amp Align made it
 -- around an amp, the amp comes first and the pedals follow: "Guitar Rig 7 – Citrus (+ Fuzz)".
--- auto: the name Phase Align gave it in REAPER (not yours, so the live name is shown instead).
+-- auto: the name Amp Align gave it in REAPER (not yours, so the live name is shown instead).
 local function container_label(tr, fx, core, auto)
   local own = cfg(tr, fx, "renamed_name")
   if own ~= "" and own ~= auto then return own, own end
@@ -661,8 +663,8 @@ local function read_choices(tr)
   return set, cores
 end
 
--- The names Phase Align gave the containers it made ("{guid}=name" lines). A container whose REAPER name is still
--- that name is Phase Align's to keep up to date; one you renamed yourself keeps your name.
+-- The names Amp Align gave the containers it made ("{guid}=name" lines). A container whose REAPER name is still
+-- that name is Amp Align's to keep up to date; one you renamed yourself keeps your name.
 local AUTONAMES = "P_EXT:PhaseAlign_names"
 
 local function read_autonames(tr)
@@ -687,7 +689,7 @@ local function write_choices(tr, set, cores)
   reaper.GetSetMediaTrackInfo_String(tr, CHOICES, table.concat(parts, " "), true)
 end
 
--- Every top-level plugin and container except Phase Align's own: { id, fx, label, full, container, chosen, on }.
+-- Every top-level plugin and container except Amp Align's own: { id, fx, label, full, container, chosen, on }.
 function S.chain(tr)
   local set, cores = read_choices(tr)
   local autos = read_autonames(tr)
@@ -780,7 +782,7 @@ function S.top_ids(tr)
   return set
 end
 
--- A plugin on the track that wasn't there before (not Phase Align's own): its GUID and name.
+-- A plugin on the track that wasn't there before (not Amp Align's own): its GUID and name.
 function S.new_plugin(tr, before)
   for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
     local id = reaper.TrackFX_GetFXGUID(tr, i)
@@ -848,14 +850,14 @@ function S.add_pedal(tr, amp_id, pedal_id)
   write_choices(tr, set, cores)
   S.name_containers(tr)
   reaper.PreventUIRefresh(-1)
-  local name = "Phase Align: add " .. pedal_name .. " in front of an amp on track " .. S.track_number(tr)
+  local name = "Amp Align: add " .. pedal_name .. " in front of an amp on track " .. S.track_number(tr)
   reaper.Undo_EndBlock2(0, name, -1)
   reaper.TrackList_AdjustWindows(false)
   if err then return nil, err end
   return name, cont_id
 end
 
--- Name the containers Phase Align made after the amp in them ("Guitar Rig 7 – Citrus"), in REAPER's FX chain too,
+-- Name the containers Amp Align made after the amp in them ("Guitar Rig 7 – Citrus"), in REAPER's FX chain too,
 -- and keep that name up to date (e.g. another amp chosen inside Guitar Rig). Containers you renamed yourself are
 -- left alone. Returns true if a name changed.
 function S.name_containers(tr)
@@ -888,15 +890,15 @@ function S.set_choice(tr, e, chosen)
   if e.container then set[e.id] = (not chosen) and "-" or nil else set[e.id] = chosen and "+" or nil end
   reaper.Undo_BeginBlock2(0)
   write_choices(tr, set, cores)
-  local name = "Phase Align: amp choices on track " .. S.track_number(tr)
+  local name = "Amp Align: amp choices on track " .. S.track_number(tr)
   reaper.Undo_EndBlock2(0, name, -1)
   return name
 end
 
--- Level match: REAPER's stock Volume Adjustment at the end of the chain, renamed "Phase Align level match".
+-- Level match: REAPER's stock Volume Adjustment at the end of the chain, renamed "Amp Align level match".
 function S.find_gain(tr)
   for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
-    if cfg(tr, i, "renamed_name") == GAIN_NAME then return i end
+    if is_gain_name(cfg(tr, i, "renamed_name")) then return i end
   end
 end
 
@@ -919,6 +921,8 @@ function S.set_gain(tr, db)
     if not fx or fx < 0 then return end
     reaper.TrackFX_SetNamedConfigParm(tr, fx, "renamed_name", GAIN_NAME)
     reaper.TrackFX_SetParam(tr, fx, 1, 150) -- its "Max Volume" would otherwise clip at 0 dB
+  elseif cfg(tr, fx, "renamed_name") == OLD_GAIN_NAME then
+    reaper.TrackFX_SetNamedConfigParm(tr, fx, "renamed_name", GAIN_NAME) -- one from before the rename
   end
   reaper.TrackFX_SetEnabled(tr, fx, true)
   reaper.TrackFX_SetParam(tr, fx, 0, db)
@@ -971,7 +975,7 @@ function S.load_records(master)
 end
 
 -- Reset: a clean slate for one track, whatever was done to it before (also by older versions that saved no
--- record): playback offset off, polarity normal, REAPER's Phase Rotator removed, Phase Align's saved result
+-- record): playback offset off, polarity normal, REAPER's Phase Rotator removed, Amp Align's saved result
 -- forgotten. One undo point. Returns its name, or nil when the track was already clean.
 function S.is_clean(tr)
   local f = S.read_fix(tr)
@@ -995,7 +999,7 @@ function S.reset(tr)
   end
   reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", true)
   reaper.PreventUIRefresh(-1)
-  local name = "Phase Align: reset track " .. S.track_number(tr)
+  local name = "Amp Align: reset track " .. S.track_number(tr)
   reaper.Undo_EndBlock2(0, name, -1)
   reaper.TrackList_AdjustWindows(false)
   reaper.UpdateArrange()
@@ -1175,7 +1179,7 @@ function S.run(jobs, finish)
     for _, job in ipairs(jobs) do
       if reaper.ValidatePtr(job.clone, "MediaTrack*") and reaper.ValidatePtr(job.ref, "MediaTrack*") then
         local g = reaper.GetTrackGUID(job.clone)
-        job.base = job.base or bases[g] -- every amp starts from the track as it was before Phase Align
+        job.base = job.base or bases[g] -- every amp starts from the track as it was before Amp Align
         prepare_amp(job)
         local r = align_one(job, cache)
         r.run = run
@@ -1197,7 +1201,7 @@ function S.run(jobs, finish)
         r.amp_label and (" (" .. r.amp_label .. ")") or "", r.change_s * 1000, r.flipped and " polarity flipped" or "")
     end
   end
-  local undo_name = "Phase Align: " .. (#parts > 0 and table.concat(parts, ", ") or "no change")
+  local undo_name = "Amp Align: " .. (#parts > 0 and table.concat(parts, ", ") or "no change")
   reaper.Undo_EndBlock2(0, undo_name, -1)
   reaper.TrackList_AdjustWindows(false)
   reaper.UpdateArrange()
