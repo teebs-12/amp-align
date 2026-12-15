@@ -62,7 +62,8 @@ double-click a pedal plugin. Phase Align puts it in that amp's container, right 
 a plain plugin, it is first wrapped in a container of its own, and its alignment and loudness reading move with it.
 If the double-click lands somewhere else, click **Add the selected one** in Phase Align. Adding pedals the usual
 REAPER way works too. Either way, an amp whose container changed since it was aligned shows "changed since
-aligned": align it again.
+aligned", with its own **Align** button: it measures only that amp, then goes back to the amp you were listening
+to.
 
 A **Guitar Rig** button also shows the amp loaded in its rack, for example "Guitar Rig 7 – Citrus", and follows
 along when you change amps inside Guitar Rig. Rename a plugin or container in REAPER to put your own name on its

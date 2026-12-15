@@ -1,13 +1,12 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.7.5
+-- @version 0.7.6
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
---   Pedals in front of an amp: right-click an amp button, pick a plugin in REAPER's FX browser, and Phase Align puts
---   it in that amp's container right in front of the amp (a plain amp plugin is first wrapped in a container of its
---   own; its results move with it). Adding pedals the usual REAPER way works too.
---   An amp shows "changed since aligned" when a pedal in its container was added, removed or switched on / off.
+--   An Align button next to "changed since aligned" (and "not aligned yet") measures just that amp again, then goes
+--   back to the amp you were listening to. The other amps keep their results.
 --
+--   0.7.5: right-click an amp button to add a pedal in front of it.
 --   0.7.4: Guitar Rig amp buttons show the amp loaded in its rack.
 --   0.7.3: Level match matches every amp to the amp at the top of the list; its button is green on, red off.
 --   0.7.2: Level match evens the amps out against each other instead of matching them to the master.
@@ -335,6 +334,15 @@ local function align_target()
   end
   local amp = S.active_amp(amps) or amps[1]
   queue({ job_for(st.target, amp, "chosen by you") }, finisher({ { tr = st.target, amp_id = amp.id } }))
+end
+
+-- Align one amp of a track (it needn't be the one playing), then go back to the amp that was on.
+local function align_amp(tr, amp)
+  if not (valid(st.master) and valid(tr)) then return end
+  if st.hearing ~= "fixed" then set_hearing("fixed") end
+  local back = S.active_amp(amps_of(tr)) or amp
+  queue({ job_for(tr, amp, "chosen by you") }, finisher({ { tr = tr, amp_id = back.id } }))
+  set_status("Rendering and measuring " .. amp.label .. "… (REAPER may show a render window)", WARN_COL)
 end
 
 -- Align every amp of the track in the menu, then go back to the amp that was on.
@@ -735,7 +743,13 @@ local function track_block(tr, keys_here)
         ImGui.TextColored(ctx, WARN_COL, "   changed since aligned")
         if ImGui.IsItemHovered(ctx) then
           ImGui.SetTooltip(ctx, "A pedal in this amp's container was added, removed or switched on / off since it " ..
-            "was aligned.\nSwitch to it and click Align (or Align all amps) to measure it again.")
+            "was aligned.")
+        end
+        ImGui.SameLine(ctx)
+        if ImGui.SmallButton(ctx, "Align###one" .. k) then align_amp(tr, a) end
+        if ImGui.IsItemHovered(ctx) then
+          ImGui.SetTooltip(ctx, "Measure only this amp again, then go back to the amp you are listening to.\n" ..
+            "The other amps keep their results.")
         end
       end
       if r.vs_ref then
@@ -747,6 +761,11 @@ local function track_block(tr, keys_here)
       ImGui.TextColored(ctx, ERR_COL, "not aligned: " .. (r.message or r.status))
     else
       ImGui.TextColored(ctx, DIM_COL, "not aligned yet")
+      ImGui.SameLine(ctx)
+      if ImGui.SmallButton(ctx, "Align###one" .. k) then align_amp(tr, a) end
+      if ImGui.IsItemHovered(ctx) then
+        ImGui.SetTooltip(ctx, "Measure only this amp, then go back to the amp you are listening to")
+      end
     end
   end
 
@@ -841,7 +860,11 @@ local function frame()
         if ImGui.Button(ctx, label) then set_hearing(st.hearing == "fixed" and "orig" or "fixed") end
         ImGui.SameLine(ctx)
         if ImGui.Button(ctx, "Re-align") then realign() end
-        if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Measure again (the amp that is on), e.g. after changing the tone") end
+        if ImGui.IsItemHovered(ctx) then
+          ImGui.SetTooltip(ctx, "Measure again only the amp that is playing (one per track), e.g. after changing the " ..
+            "tone.\nOther amps keep their results. If it is the level reference (top of the list), the other amps' " ..
+            "Level match follows its new level.")
+        end
         ImGui.SameLine(ctx)
         if ImGui.Button(ctx, "Undo") then undo() end
         if ImGui.IsItemHovered(ctx) then

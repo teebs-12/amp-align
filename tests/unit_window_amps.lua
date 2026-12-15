@@ -150,6 +150,31 @@ CLICK = "Hearing: ORIGINAL"; frame_once(); CLICK = nil
 assert(math.abs(copy.info.D_PLAY_OFFSET + 0.0001) < 1e-12, "A/B corrected")
 print("ok: A/B")
 
+-- A pedal is added inside amp 2's container after it was aligned: "changed since aligned" with its own Align.
+local S = require("session")
+local Am = require("align")
+local rec = Am.decode_track(copy.ext["P_EXT:PhaseAlign_record"])
+for _, r in ipairs(rec.amps) do r.chain = S.amp_chain(copy, r.amp_id) end
+copy.ext["P_EXT:PhaseAlign_record"] = Am.encode_track(rec)
+frame_once(); frame_once()
+assert(not shown("changed since aligned"), "unchanged amps: no note")
+table.insert(copy.fx[3].kids, 1, FX("VST3: Fuzz Face (X)", { guid = "{FZ}" }))
+local clock = os.clock
+os.clock = function() return clock() + 100 end -- past the amp list cache
+frame_once()
+assert(shown("changed since aligned"), "note after the container changed")
+local runs = {}
+local real_run = S.run
+S.run = function(jobs, finish) runs[#runs + 1] = jobs return {}, "Phase Align: test" end
+KEY = ImGui.Key_1; frame_once(); KEY = nil -- listening to amp 1
+CLICK = "Align###one2"; frame_once(); CLICK = nil
+frame_once(); frame_once(); frame_once()
+assert(#runs == 1 and #runs[1] == 1 and runs[1][1].amp_id == "{C2}", "only amp 2 measured")
+S.run = real_run
+table.remove(copy.fx[3].kids, 1)
+os.clock = function() return clock() + 200 end
+print("ok: Align one changed amp")
+
 -- Amps... popup: leave container 2 out, then choose the GTune plugin as an amp.
 POPUP = true
 CLICK = "[container]  Guitar Rig 7"; frame_once(); CLICK = nil
