@@ -78,4 +78,38 @@ do
   H.check(m2 == nil and #p2 == 0, "nothing selected")
 end
 
+-- The record saved on the copy track survives a round trip.
+do
+  local r = {
+    run = "abc-123", ref_guid = "{MASTER-GUID}", why = "chosen by you", status = "weak", srate = 44100,
+    change_s = -0.000731, match = 0.6512, range = "12.0–20.0 s (busiest part)",
+    notes = { "still 0.40 samples off\nafter 4 tries", "a | b" },
+    orig = { offset = 0, flag = 1, phase = 0 }, fixed = { offset = -0.000731, flag = 0, phase = 1 },
+    rot = -37, rot_touched = true, rot_added = false, rot_start = { v = 12.5, on = false },
+    an = { "not saved" },
+  }
+  local d = A.decode_record(A.encode_record(r))
+  H.check(d ~= nil, "record decodes")
+  H.check(d.run == r.run and d.ref_guid == r.ref_guid and d.why == r.why and d.status == "weak", "record: ids, status")
+  H.near(d.change_s, r.change_s, 1e-12, "record: change")
+  H.near(d.match, r.match, 1e-12, "record: match")
+  H.check(d.range == r.range, "record: range")
+  H.check(#d.notes == 2 and d.notes[1] == "still 0.40 samples off after 4 tries" and d.notes[2] == "a / b",
+    "record: notes stay one line each")
+  H.check(d.orig.offset == 0 and d.orig.flag == 1 and d.orig.phase == 0, "record: original settings")
+  H.near(d.fixed.offset, -0.000731, 1e-15, "record: corrected offset")
+  H.check(d.fixed.flag == 0 and d.fixed.phase == 1 and d.flipped, "record: corrected polarity")
+  H.check(d.rot == -37 and d.rot_touched and not d.rot_added, "record: rotation")
+  H.check(d.rot_start and d.rot_start.v == 12.5 and d.rot_start.on == false, "record: rotator as found")
+  H.check(d.an == nil and d.srate == 44100, "record: measuring data not saved")
+  local r2 = { ref_guid = "{M}", orig = { offset = 0, flag = 0, phase = 0 }, fixed = { offset = 0, flag = 0, phase = 0 } }
+  local d2 = A.decode_record(A.encode_record(r2))
+  H.check(d2 and d2.match == nil and d2.rot_start == nil and d2.range == nil and not d2.flipped, "record: empty fields")
+  H.check(A.decode_record("") == nil and A.decode_record("v=2\nmaster=x") == nil, "record: junk is ignored")
+  -- Same sound, written differently: 96 samples = 2 ms at 48 kHz; a bypassed offset = no offset.
+  H.check(A.same_fix({ offset = 96, flag = 2, phase = 0 }, { offset = 0.002, flag = 0, phase = 0 }, 48000), "same fix: samples")
+  H.check(A.same_fix({ offset = 0.004, flag = 1, phase = 1 }, { offset = 0, flag = 0, phase = 1 }, 48000), "same fix: bypassed")
+  H.check(not A.same_fix({ offset = 0, flag = 0, phase = 1 }, { offset = 0, flag = 0, phase = 0 }, 48000), "same fix: polarity")
+end
+
 H.done()

@@ -1,13 +1,14 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.4.0
+-- @version 0.5.0
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
---   First ReaPack release. Select the master track and run Phase Align, then pick the track to line up to it.
---   - Timing and polarity measured from background renders of both tracks (FX included), fixed with the copy's
---     track playback offset and polarity button, then checked with a second render.
---   - Phase rotation slider (REAPER's stock Phase Rotator) with a live match readout and a Best button.
---   - A/B, Undo and Re-align.
+--   Results are saved in the project, on each aligned track.
+--   - Reopening Phase Align from the master shows its earlier results again, and A/B still compares with how
+--     the track was before it was first aligned (also after closing and reopening the project).
+--   - Follows REAPER's undo / redo: the window reads the tracks again when they change outside it.
+--   - Says so when a track's offset or polarity was changed by hand since it was aligned.
+--   - A failed Re-align keeps the earlier result.
 -- @about
 --   Duplicate a track and put a different amp or plugin on the copy. Select the original (the master) and run
 --   Phase Align, then pick the track to line up to it (the one under the master is offered first). It renders
@@ -57,22 +58,76 @@ local st = {
   wait = 0,
   hearing = "fixed", -- or "orig" (A/B)
   undo_stack = {},   -- this window's own undo points, oldest first: { name = "...", kind = "run" | "rot" }
+  sig = nil,         -- fingerprint of the records saved on the tracks (see watch_records)
+  next_watch = 0,
 }
 
+-- After each of the window's own changes: note the undo point, and that the saved records are now ours.
 local function pushed(name, kind)
   if name and reaper.Undo_CanUndo2(0) == name then st.undo_stack[#st.undo_stack + 1] = { name = name, kind = kind } end
+  st.sig = S.records_sig()
 end
 
 local function set_status(s, col)
   st.status, st.status_col = s, col or DIM_COL
 end
 
+local function valid(tr) return tr and reaper.ValidatePtr(tr, "MediaTrack*") end
+
+-- Measuring data kept in memory only: carried over when a row is read again from its record, if the record still
+-- comes from the same run.
+local CARRY = { "an", "ref_audio", "t0", "t1", "off_an", "change_an", "rot0", "measure", "first", "rot_error",
+  "curve", "curve_key" }
+
+-- Rebuild the rows from the records saved on the tracks (on launch, after undo / redo).
+local function load_rows()
+  local old = {}
+  for _, r in ipairs(st.results) do old[r.clone_guid] = r end
+  local rows = valid(st.master) and S.load_records(st.master) or {}
+  local in_rows = {}
+  for _, r in ipairs(rows) do
+    in_rows[r.clone_guid] = true
+    local o = old[r.clone_guid]
+    if o and o.an and o.run == r.run then
+      for _, k in ipairs(CARRY) do r[k] = o[k] end
+      r.loaded = nil
+      S.sync(r)
+    end
+  end
+  -- Rows whose alignment failed this time (nothing saved for them) stay until the window closes.
+  for _, o in ipairs(st.results) do
+    if o.status ~= "done" and o.status ~= "weak" and not in_rows[o.clone_guid] and o.ref_guid ==
+        (valid(st.master) and reaper.GetTrackGUID(st.master)) then
+      rows[#rows + 1] = o
+    end
+  end
+  st.results = rows
+  st.sig = S.records_sig()
+  local any_fixed, any = false, false
+  for _, r in ipairs(rows) do
+    if r.orig and r.fixed then
+      any = true
+      if not r.hearing_orig then any_fixed = true end
+    end
+  end
+  st.hearing = (any and not any_fixed) and "orig" or "fixed"
+end
+
+-- REAPER's undo / redo (or anything else) changed a saved record: show the tracks as they are now.
+local function watch_records()
+  local now = reaper.time_precise()
+  if st.pending or now < st.next_watch then return end
+  st.next_watch = now + 0.5
+  if S.records_sig() ~= st.sig then
+    load_rows()
+    set_status("The tracks changed outside this window (undo / redo?): read again.", WARN_COL)
+  end
+end
+
 local function queue(jobs)
   st.pending, st.wait = jobs, 2
   set_status("Rendering and measuring… (REAPER may show a render window)", WARN_COL)
 end
-
-local function valid(tr) return tr and reaper.ValidatePtr(tr, "MediaTrack*") end
 
 -- The track directly under the master (or, for the last track, the one above it).
 local function track_below(master)
@@ -107,16 +162,36 @@ local function pick_master()
   end
   st.master, st.target = tr, track_below(tr)
   refresh_candidates()
-  if st.target then
+  st.results, st.undo_stack = {}, {}
+  load_rows()
+  if #st.results > 0 then
+    set_status(string.format("Showing %s saved in this project. Re-align to measure again.",
+      #st.results == 1 and "the earlier result" or (#st.results .. " earlier results")), DIM_COL)
+  elseif st.target then
     set_status("Pick the track to line up from the menu, or click Align for the one shown.", DIM_COL)
   else
     set_status("There is no other track to line up.", WARN_COL)
   end
 end
 
+local function row_for(tr)
+  local g = reaper.GetTrackGUID(tr)
+  for _, r in ipairs(st.results) do
+    if r.clone_guid == g then return r end
+  end
+end
+
+local function set_hearing(which)
+  for _, r in ipairs(st.results) do S.hear(r, which) end
+  st.hearing = which
+  reaper.TrackList_AdjustWindows(false)
+  reaper.UpdateArrange()
+end
+
 local function align_target()
   if valid(st.master) and valid(st.target) and st.target ~= st.master then
-    queue({ { clone = st.target, ref = st.master, why = "chosen by you" } })
+    if st.hearing ~= "fixed" then set_hearing("fixed") end
+    queue({ { clone = st.target, ref = st.master, why = "chosen by you", prev = row_for(st.target) } })
   end
 end
 
@@ -129,12 +204,18 @@ local function run_pending()
     reaper.ShowConsoleMsg("Phase Align error: " .. tostring(results) .. "\n")
     return
   end
-  -- Re-aligning a clone replaces its earlier row; other rows stay.
+  -- Re-aligning a clone replaces its earlier row; other rows stay. If it failed this time, the earlier result
+  -- (still saved on the track) stays, with what went wrong.
   for _, r in ipairs(results) do
+    local good_now = r.status == "done" or r.status == "weak"
     local placed = false
     for i, old in ipairs(st.results) do
       if old.clone_guid == r.clone_guid then
-        st.results[i] = r
+        if good_now or not (old.status == "done" or old.status == "weak") then
+          st.results[i] = r
+        else
+          old.last_error = r.message or r.status
+        end
         placed = true
       end
     end
@@ -153,13 +234,6 @@ local function run_pending()
   end
 end
 
-local function set_hearing(which)
-  for _, r in ipairs(st.results) do S.hear(r, which) end
-  st.hearing = which
-  reaper.TrackList_AdjustWindows(false)
-  reaper.UpdateArrange()
-end
-
 local function undo()
   local top = reaper.Undo_CanUndo2(0)
   local last = st.undo_stack[#st.undo_stack]
@@ -167,12 +241,10 @@ local function undo()
     if st.hearing ~= "fixed" then set_hearing("fixed") end
     reaper.Undo_DoUndo2(0)
     table.remove(st.undo_stack)
+    load_rows()
     if last.kind == "run" then
-      st.results = {}
-      st.undo_stack = {}
-      set_status("Undone: the tracks are back as they were.", OK_COL)
+      set_status("Undone: the tracks are back as they were before that alignment.", OK_COL)
     else
-      for _, r in ipairs(st.results) do S.sync(r) end
       set_status("Undone: " .. last.name:gsub("^Phase Align: ", ""), OK_COL)
     end
   else
@@ -209,16 +281,20 @@ local function ensure_direction(r)
 end
 
 local function rotation_row(r)
-  if not r.an or r.rot_error then return end
-  local sign = S.rotator_sign()
+  if r.rot_error then return end
+  local live = r.an ~= nil
+  local sign = live and S.rotator_sign() or nil
   ImGui.AlignTextToFramePadding(ctx)
   ImGui.Text(ctx, "  Phase rotation")
   ImGui.SameLine(ctx)
   ImGui.SetNextItemWidth(ctx, 200)
   local changed, v = ImGui.SliderInt(ctx, "##rot", math.floor(r.rot + 0.5), -180, 180, "%d°")
   if changed then
-    sign = ensure_direction(r)
-    if sign then S.set_rotation(r, v) end
+    if live then sign = ensure_direction(r) end
+    if sign or not live then
+      if st.hearing ~= "fixed" then set_hearing("fixed") end
+      S.set_rotation(r, v)
+    end
   end
   if ImGui.IsItemDeactivatedAfterEdit(ctx) and r.rot_touched then pushed(S.commit_rotation(r), "rot") end
   if ImGui.IsItemHovered(ctx) then
@@ -226,7 +302,13 @@ local function rotation_row(r)
       "Phase Rotator (added to the end of its FX chain).\nCtrl+click to type a value.")
   end
   ImGui.SameLine(ctx)
-  if sign then
+  if not live then
+    ImGui.TextColored(ctx, DIM_COL, "(live match after Re-align)")
+    if ImGui.IsItemHovered(ctx) then
+      ImGui.SetTooltip(ctx, "This result was read back from the project. The slider works; Re-align measures " ..
+        "again so the match shows live while you drag.")
+    end
+  elseif sign then
     local now = S.predicted(r, r.rot, sign)
     local was = S.predicted(r, r.rot0, sign)
     ImGui.TextColored(ctx, now >= was - 0.005 and OK_COL or WARN_COL,
@@ -237,6 +319,7 @@ local function rotation_row(r)
     ImGui.TextColored(ctx, DIM_COL, "move it to start")
   end
   ImGui.SameLine(ctx)
+  ImGui.BeginDisabled(ctx, not live)
   if ImGui.Button(ctx, "Best") then
     sign = ensure_direction(r)
     if sign then
@@ -246,8 +329,10 @@ local function rotation_row(r)
         pct(S.predicted(r, r.rot, sign))), OK_COL)
     end
   end
-  if ImGui.IsItemHovered(ctx) then
-    ImGui.SetTooltip(ctx, "Set the rotation (and a fine timing touch-up, within 0.5 ms) that matches best")
+  ImGui.EndDisabled(ctx)
+  if ImGui.IsItemHovered(ctx, ImGui.HoveredFlags_AllowWhenDisabled) then
+    ImGui.SetTooltip(ctx, live and "Set the rotation (and a fine timing touch-up, within 0.5 ms) that matches best"
+      or "Re-align first: Best needs a fresh measurement")
   end
   if sign then
     ImGui.Text(ctx, "  ")
@@ -265,7 +350,8 @@ local function result_row(i, r)
   if r.status == "done" or r.status == "weak" then
     local line = A.describe(r.change_s, r.flipped, r.srate)
     line = line:sub(1, 1):upper() .. line:sub(2)
-    ImGui.TextColored(ctx, OK_COL, string.format("  %s. Match %d %%.", line, math.floor((r.measure and r.measure.match or 0) * 100 + 0.5)))
+    local match = r.match and string.format(" Match %s.", pct(r.match)) or ""
+    ImGui.TextColored(ctx, OK_COL, string.format("  %s.%s", line, match))
     if r.status == "weak" then
       ImGui.TextColored(ctx, WARN_COL, "  The two tones differ a lot, so this is the best single delay and polarity, not a perfect null.")
     end
@@ -273,6 +359,10 @@ local function result_row(i, r)
     ImGui.TextColored(ctx, ERR_COL, "  Not changed: " .. (r.message or r.status))
   end
   for _, n in ipairs(r.notes or {}) do ImGui.TextColored(ctx, WARN_COL, "  Note: " .. n) end
+  if r.drifted then
+    ImGui.TextColored(ctx, WARN_COL, "  Its offset or polarity was changed by hand since. Re-align to check it.")
+  end
+  if r.last_error then ImGui.TextColored(ctx, ERR_COL, "  Re-align failed: " .. r.last_error) end
   if r.status == "done" or r.status == "weak" then rotation_row(r) end
   if r.range then ImGui.TextColored(ctx, DIM_COL, "  Analysed " .. r.range) end
   ImGui.PopID(ctx)
@@ -332,7 +422,7 @@ local function frame()
         local jobs = {}
         for _, r in ipairs(st.results) do
           local c, f = S.track_by_guid(r.clone_guid), S.track_by_guid(r.ref_guid)
-          if c and f then jobs[#jobs + 1] = { clone = c, ref = f, why = r.why } end
+          if c and f then jobs[#jobs + 1] = { clone = c, ref = f, why = r.why, prev = r } end
         end
         if st.hearing ~= "fixed" then set_hearing("fixed") end
         if #jobs > 0 then queue(jobs) end
@@ -356,6 +446,11 @@ local function frame()
 end
 
 local function loop()
+  local wgood, werr = pcall(watch_records)
+  if not wgood and not st.watch_failed then
+    st.watch_failed = true
+    reaper.ShowConsoleMsg("Phase Align error: " .. tostring(werr) .. "\n")
+  end
   local good, open = pcall(frame)
   if not good then
     reaper.ShowConsoleMsg("Phase Align error: " .. tostring(open) .. "\n")

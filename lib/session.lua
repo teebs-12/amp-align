@@ -397,6 +397,7 @@ function S.calibrate(r)
     reaper.SetExtState(EXT, "rot_sign", d > 0 and "1" or "-1", true)
     return true
   end)
+  S.save_record(r)
   restore_state(st)
   reaper.PreventUIRefresh(-1)
   reaper.Undo_EndBlock2(0, "Phase Align: add Phase Rotator", -1)
@@ -422,6 +423,7 @@ end
 
 function S.commit_rotation(r)
   local name = string.format("Phase Align: Phase Rotator on %s at %d°", r.clone_label, math.floor(r.rot + 0.5))
+  S.save_record(r)
   reaper.Undo_OnStateChangeEx2(0, name, -1, -1)
   return name
 end
@@ -443,6 +445,7 @@ function S.best_rotation(r, sign)
   r.change_s = (r.change_s or 0) - (l - r.shift) / r.srate
   r.shift = l
   r.fixed = S.read_fix(clone)
+  S.save_record(r)
   local name = string.format("Phase Align: best phase rotation on %s (%d°)", r.clone_label, math.floor(v + 0.5))
   reaper.Undo_EndBlock2(0, name, -1)
   reaper.TrackList_AdjustWindows(false)
@@ -457,7 +460,6 @@ function S.sync(r)
   local f = S.read_fix(clone)
   r.shift = (r.off_an - A.effective_offset(f.offset, f.flag, r.srate)) * r.srate
   r.change_s = r.change_an - r.shift / r.srate
-  r.fixed = f
 end
 
 -- Predicted match (-1..1) with the rotator at v degrees, or nil while the direction is unknown.
@@ -485,6 +487,54 @@ function S.hear(r, which)
       reaper.TrackFX_SetParam(clone, fx, 0, r.rot)
     end
   end
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Records: each aligned copy keeps its result on its own track (P_EXT, saved with the project and part of REAPER's
+-- undo history), so the window shows it again after being closed and follows REAPER's undo / redo.
+
+local RECORD = "P_EXT:PhaseAlign_record"
+
+function S.new_run_id() return string.format("%x-%06x", os.time(), math.random(0, 0xffffff)) end
+
+-- Write r's result onto its copy track.
+function S.save_record(r)
+  local clone = S.track_by_guid(r.clone_guid)
+  if not (clone and r.orig and r.fixed) then return end
+  reaper.GetSetMediaTrackInfo_String(clone, RECORD, A.encode_record(r), true)
+end
+
+-- The saved results of every track aligned to `master`, in track order. The measuring data behind the live
+-- rotation readout is not saved (Re-align brings it back).
+function S.load_records(master)
+  local mg = reaper.GetTrackGUID(master)
+  local out = {}
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    local _, txt = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
+    local r = txt ~= "" and tr ~= master and A.decode_record(txt) or nil
+    if r and r.ref_guid == mg then
+      r.clone_guid, r.clone_label, r.ref_label = reaper.GetTrackGUID(tr), S.track_label(tr), S.track_label(master)
+      r.loaded = true
+      local now = S.read_fix(tr)
+      local is_orig, is_fixed = A.same_fix(now, r.orig, r.srate), A.same_fix(now, r.fixed, r.srate)
+      r.hearing_orig = is_orig and not is_fixed
+      r.drifted = not (is_orig or is_fixed) -- offset or polarity changed by hand since
+      out[#out + 1] = r
+    end
+  end
+  return out
+end
+
+-- A fingerprint of every record in the project: it changes when REAPER's undo / redo puts back an earlier state.
+function S.records_sig()
+  local parts = {}
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    local _, txt = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
+    if txt ~= "" then parts[#parts + 1] = reaper.GetTrackGUID(tr) .. "\n" .. txt end
+  end
+  return table.concat(parts, "\n--\n")
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -574,8 +624,15 @@ local function align_one(job, cache)
     if k:sub(1, #r.clone_guid) == r.clone_guid then cache[k] = nil end
   end
   r.fixed = S.read_fix(clone)
+  -- Aligned to this master before: A/B's "original" stays the settings from before the first alignment.
+  local prev = job.prev
+  if prev and prev.ref_guid == r.ref_guid and prev.orig then
+    r.orig, r.rot_added, r.rot_start, r.rot_touched = prev.orig, prev.rot_added, prev.rot_start, prev.rot_touched
+    orig_s = A.effective_offset(r.orig.offset, r.orig.flag, srate)
+  end
   r.change_s = A.effective_offset(r.fixed.offset, r.fixed.flag, srate) - orig_s
-  r.flipped = flipped
+  r.flipped = (r.fixed.phase ~= 0) ~= (r.orig.phase ~= 0)
+  r.match = r.measure and r.measure.match
   -- What the phase-rotation slider needs: the last measurement (made with the corrections in place).
   if r.measure and r.measure.spectrum and not r.status then
     r.an = X.analytic(r.measure.spectrum, math.floor(0.002 * srate + 0.5))
@@ -583,7 +640,7 @@ local function align_one(job, cache)
     r.off_an, r.change_an = A.effective_offset(r.fixed.offset, r.fixed.flag, srate), r.change_s
     local in_effect, fx, on, v = S.rotator_state(clone)
     r.rot0, r.rot = in_effect, in_effect
-    if fx then r.rot_start = { on = on, v = v } end
+    if fx and not r.rot_start then r.rot_start = { on = on, v = v } end
   end
   if not r.status then
     r.status = A.verdict(r.first) == "weak" and "weak" or "done"
@@ -599,10 +656,14 @@ function S.run(jobs)
   reaper.PreventUIRefresh(1)
   unsolo_all(st)
   local cache, results = {}, {}
+  local run = S.new_run_id()
   local ok, err = pcall(function()
     for _, job in ipairs(jobs) do
       if reaper.ValidatePtr(job.clone, "MediaTrack*") and reaper.ValidatePtr(job.ref, "MediaTrack*") then
-        results[#results + 1] = align_one(job, cache)
+        local r = align_one(job, cache)
+        r.run = run
+        if r.status == "done" or r.status == "weak" then S.save_record(r) end
+        results[#results + 1] = r
       end
     end
   end)

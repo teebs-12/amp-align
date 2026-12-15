@@ -36,6 +36,11 @@ The live readout is calculated from the renders Phase Align already made, so dra
 The first time you ever use the slider, Phase Align renders once to check which way the Phase Rotator turns,
 and remembers the answer.
 
+**Saved with the project.** Each aligned track keeps its result, including its settings from before it was first
+aligned, in the project. When you open Phase Align from the same master later, even after reopening the project,
+the earlier results are shown again and A/B still works. The live match readout and **Best** come back after
+**Re-align**. The window also follows REAPER's undo and redo.
+
 ## How it works
 
 - **Rendering.** It renders a few seconds of both tracks with all their FX, faster than real time. By default

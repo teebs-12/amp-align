@@ -27,6 +27,11 @@ A REAPER ReaScript (Lua 5.4, ReaImGui 0.10 window). It aligns a copy of a track 
 - The temporary stem tracks and files are deleted afterwards, but never a file another item still uses.
 - Selection, mutes, solos, the time selection, the cursor and the view are restored after rendering.
 - Phase Rotator direction is checked once with a render and stored in ExtState `PhaseAlign/rot_sign` (+1 or −1).
+- Each aligned copy track keeps a record in `P_EXT:PhaseAlign_record` (key=value lines, `A.encode_record` /
+  `A.decode_record`; `master=` is the master's track GUID). It is written inside the same undo block as the change it
+  describes, so REAPER's undo / redo puts the matching record back. The window fingerprints all records
+  (`S.records_sig`) twice a second and reloads its rows when they change; measuring data (`r.an` etc.) lives only in
+  memory and is carried over when the record's `run=` id is unchanged.
 - Sign convention: a positive lag means the copy is late, so new offset = old offset − lag / srate.
 
 ## Checks before handing over a change

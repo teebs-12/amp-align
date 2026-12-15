@@ -113,4 +113,73 @@ function A.describe(change_s, flipped, srate)
   return table.concat(parts, ", ")
 end
 
+-- ---------------------------------------------------------------------------------------------------------------
+-- The record saved on each aligned copy track: plain "key=value" lines.
+
+local function num(v) return string.format("%.12g", v or 0) end
+local function one_line(s) return (tostring(s or ""):gsub("[\r\n]", " ")) end
+local function fix_text(f) return num(f.offset) .. "," .. num(f.flag) .. "," .. num(f.phase) end
+local function fix_parse(s)
+  local a, b, c = (s or ""):match("^([^,]*),([^,]*),([^,]*)$")
+  if not a then return nil end
+  return { offset = tonumber(a) or 0, flag = tonumber(b) or 0, phase = tonumber(c) or 0 }
+end
+
+-- Two offset / polarity settings that sound the same.
+function A.same_fix(a, b, srate)
+  if not (a and b) then return false end
+  local d = A.effective_offset(a.offset, a.flag, srate or 48000) - A.effective_offset(b.offset, b.flag, srate or 48000)
+  return math.abs(d) < 1e-9 and (a.phase ~= 0) == (b.phase ~= 0)
+end
+
+function A.encode_record(r)
+  local notes = {}
+  for i, n in ipairs(r.notes or {}) do notes[i] = one_line(n):gsub("|", "/") end
+  return table.concat({
+    "v=1",
+    "run=" .. one_line(r.run),
+    "master=" .. one_line(r.ref_guid),
+    "why=" .. one_line(r.why),
+    "status=" .. (r.status == "weak" and "weak" or "done"),
+    "srate=" .. num(r.srate),
+    "change=" .. num(r.change_s),
+    "match=" .. (r.match and num(r.match) or ""),
+    "range=" .. one_line(r.range),
+    "notes=" .. table.concat(notes, " | "),
+    "orig=" .. fix_text(r.orig),
+    "fixed=" .. fix_text(r.fixed),
+    "rot=" .. num(r.rot),
+    "rot_touched=" .. (r.rot_touched and 1 or 0),
+    "rot_added=" .. (r.rot_added and 1 or 0),
+    "rot_start=" .. (r.rot_start and (num(r.rot_start.v) .. "," .. (r.rot_start.on and 1 or 0)) or ""),
+  }, "\n")
+end
+
+-- Back to the fields of a result row, or nil when the text isn't a usable record.
+function A.decode_record(txt)
+  local kv = {}
+  for line in (txt or ""):gmatch("[^\n]+") do
+    local k, v = line:match("^([%w_]+)=(.*)$")
+    if k then kv[k] = v end
+  end
+  local orig, fixed = fix_parse(kv.orig), fix_parse(kv.fixed)
+  if kv.v ~= "1" or not (orig and fixed) or (kv.master or "") == "" then return nil end
+  local r = {
+    run = kv.run, ref_guid = kv.master, why = kv.why,
+    status = kv.status == "weak" and "weak" or "done",
+    srate = tonumber(kv.srate) or 48000, change_s = tonumber(kv.change) or 0, match = tonumber(kv.match),
+    range = (kv.range or "") ~= "" and kv.range or nil, notes = {},
+    orig = orig, fixed = fixed,
+    rot = tonumber(kv.rot) or 0, rot_touched = kv.rot_touched == "1", rot_added = kv.rot_added == "1",
+  }
+  for n in (kv.notes or ""):gmatch("[^|]+") do
+    n = n:match("^%s*(.-)%s*$")
+    if n ~= "" then r.notes[#r.notes + 1] = n end
+  end
+  local v, on = (kv.rot_start or ""):match("^([^,]+),([01])$")
+  if v then r.rot_start = { v = tonumber(v), on = on == "1" } end
+  r.flipped = (fixed.phase ~= 0) ~= (orig.phase ~= 0)
+  return r
+end
+
 return A
