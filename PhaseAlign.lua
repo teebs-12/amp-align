@@ -1,12 +1,12 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.7.7
+-- @version 0.7.8
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
---   Containers Phase Align makes are named after the amp in them in REAPER's FX chain too ("Guitar Rig 7 – Citrus"),
---   and the name follows when you choose another amp inside Guitar Rig. Containers you rename yourself keep your
---   name.
+--   Align all amps is always there (greyed out, with the reason, while fewer than two amps are chosen), and a track
+--   with only one amp chosen names the plugins you could add as amps (e.g. a Guitar Rig added again).
 --
+--   0.7.7: containers Phase Align makes are named after their amp in REAPER too.
 --   0.7.6: an Align button next to "changed since aligned" measures just that amp.
 --   0.7.5: right-click an amp button to add a pedal in front of it.
 --   0.7.4: Guitar Rig amp buttons show the amp loaded in its rack.
@@ -719,6 +719,14 @@ local function track_block(tr, keys_here)
     toggle_level()
   end
   if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, LEVEL_TIP) end
+  if #amps == 1 then
+    local others = {}
+    for _, e in ipairs(S.chain(tr)) do
+      if not e.chosen then others[#others + 1] = e.label end
+    end
+    ImGui.TextColored(ctx, WARN_COL, "  Only one amp is chosen. To compare, click Amps… and choose another" ..
+      (#others > 0 and (" (" .. table.concat(others, ", ") .. ").") or "."))
+  end
   local active, n_on = S.active_amp(amps)
   if n_on > 1 then ImGui.TextColored(ctx, WARN_COL, "  More than one amp is on: click one to hear it alone.") end
   if n_on == 0 then ImGui.TextColored(ctx, WARN_COL, "  No amp is on: click one.") end
@@ -818,13 +826,15 @@ local function frame()
     if ImGui.IsItemHovered(ctx, ImGui.HoveredFlags_AllowWhenDisabled) then
       ImGui.SetTooltip(ctx, #target_amps > 0 and "Align the amp that is on" or "Align the track in the menu")
     end
-    if #target_amps > 1 then
-      ImGui.SameLine(ctx)
-      if ImGui.Button(ctx, "Align all amps") then align_all() end
-      if ImGui.IsItemHovered(ctx) then
-        ImGui.SetTooltip(ctx, string.format("Align each of the %d amps in turn (a few seconds each), then go back " ..
-          "to the one that is on", #target_amps))
-      end
+    ImGui.SameLine(ctx)
+    ImGui.BeginDisabled(ctx, #target_amps < 2)
+    if ImGui.Button(ctx, "Align all amps") then align_all() end
+    ImGui.EndDisabled(ctx)
+    if ImGui.IsItemHovered(ctx, ImGui.HoveredFlags_AllowWhenDisabled) then
+      ImGui.SetTooltip(ctx, #target_amps >= 2 and string.format("Align each of the %d amps in turn (a few seconds " ..
+        "each), then go back to the one that is on", #target_amps) or
+        ("Needs two or more amps on the track in the menu (it has " .. #target_amps .. ").\n" ..
+          "Choose them with Amps… next to the track, or put each amp in its own container."))
     end
     ImGui.SameLine(ctx)
     if ImGui.Button(ctx, "Reset") then reset() end

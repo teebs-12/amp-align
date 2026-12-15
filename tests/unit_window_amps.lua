@@ -208,7 +208,9 @@ POPUP = true
 CLICK = "[container]  Guitar Rig 7"; frame_once(); CLICK = nil
 assert(copy.ext["P_EXT:PhaseAlign_amps"] == "-{C2}", "container 2 left out: " .. tostring(copy.ext["P_EXT:PhaseAlign_amps"]))
 POPUP = false; frame_once()
-assert(not shown("Align all amps") and not shown("Guitar Rig 7###"), "only one amp left")
+assert(not shown("Guitar Rig 7###") and shown("Align all amps"), "one amp left; Align all amps still shown (greyed out)")
+assert(shown("Only one amp is chosen. To compare, click Amps… and choose another (GTune, Guitar Rig 7)."),
+  "hint names the plugins that could be amps")
 POPUP = true; CLICK = "GTune##fx"; frame_once(); CLICK = nil; POPUP = false
 frame_once()
 assert(shown("GTune###"), "plugin chosen as an amp")
