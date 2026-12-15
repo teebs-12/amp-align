@@ -7,6 +7,11 @@ early or late, because of latency the plugin doesn't report or a cab IR with pre
 down. Played together, the two tracks thin out and comb-filter. Phase Align measures that and fixes it, so you
 don't have to nudge milliseconds by ear.
 
+It also lets you **compare amps on the copy**. Each amp choice lives in its own container with its own pedals in
+front, so you can mould every tone to taste first, then blend it with the master in phase. Phase Align lines up
+each amp's timing, polarity and phase rotation, gives each a button to switch to it while playing, and Level match
+keeps the comparison fair. See [Comparing amps on the copy](#comparing-amps-on-the-copy).
+
 ## Use
 
 1. Dial in the tone on the copy.
