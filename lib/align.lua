@@ -132,11 +132,22 @@ function A.same_fix(a, b, srate)
   return math.abs(d) < 1e-9 and (a.phase ~= 0) == (b.phase ~= 0)
 end
 
--- Loudness: how much an amp is evened out by with Level match on (dB, within +-24).
-function A.level_gain(level_db)
-  if not level_db then return nil end
-  local g = math.max(-24, math.min(24, -level_db))
-  return math.floor(g * 10 + 0.5) / 10
+-- Level match evens out the amps of one track against each other: the loudest stays as it is and the quieter ones
+-- are brought up to it (by at most 24 dB). Sets r.gain_db (what Level match adds) and r.vs_loudest (dB compared
+-- with the loudest amp) on every row that has a loudness reading.
+function A.level_gains(rows)
+  local top
+  for _, r in ipairs(rows) do
+    if r.level_db and (r.amp_id or "") ~= "" and (not top or r.level_db > top) then top = r.level_db end
+  end
+  for _, r in ipairs(rows) do
+    if top and r.level_db and (r.amp_id or "") ~= "" then
+      r.vs_loudest = r.level_db - top
+      r.gain_db = math.floor(math.min(24, top - r.level_db) * 10 + 0.5) / 10
+    else
+      r.vs_loudest, r.gain_db = nil, nil
+    end
+  end
 end
 
 local function rot_start_text(rs) return rs and (num(rs.v) .. "," .. (rs.on and 1 or 0)) or "" end
@@ -224,9 +235,9 @@ function A.track_rows(t)
   for _, r in ipairs(t.amps) do
     r.ref_guid, r.orig, r.rot_added, r.rot_start = t.master, t.orig, t.rot_added, t.rot_start
     r.flipped = (r.fixed.phase ~= 0) ~= (t.orig.phase ~= 0)
-    r.gain_db = A.level_gain(r.level_db)
     rows[#rows + 1] = r
   end
+  A.level_gains(rows)
   return rows
 end
 

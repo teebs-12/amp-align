@@ -108,7 +108,7 @@ do
   H.check(d.fixed.flag == 0 and d.fixed.phase == 1 and d.flipped, "record: corrected polarity")
   H.check(d.rot == -37 and d.rot_touched and not d.rot_added, "record: rotation")
   H.near(d.level_db, 1.53, 1e-12, "record: level")
-  H.near(d.gain_db, -1.5, 1e-12, "record: level match gain")
+  H.check(d.gain_db == 0 and d.vs_loudest == 0, "record: the only amp is the loudest, no level match gain")
   H.check(d.an == nil and d.srate == 44100, "record: measuring data not saved")
 
   -- A second amp joins; re-aligning the first replaces it; the shared original stays.
@@ -118,7 +118,13 @@ do
   local r1b = A.track_rows(A.decode_track(A.encode_track(t)))
   H.check(#r1b == 2 and r1b[1].amp_id == "{AMP-1}" and r1b[2].amp_id == "{AMP-2}", "record: two amps")
   H.check(r1b[1].rot_added and r1b[2].rot_added, "record: shared rotator flag reaches every amp")
-  H.check(r1b[2].gain_db == 24, "record: level match gain is limited to +-24 dB")
+  H.check(r1b[1].gain_db == 0 and r1b[1].vs_loudest == 0, "record: loudest amp stays as it is")
+  H.near(r1b[2].vs_loudest, -31.53, 1e-9, "record: quieter amp compared with the loudest")
+  H.check(r1b[2].gain_db == 24, "record: quieter amp brought up, by at most 24 dB")
+  local three = { { amp_id = "a", level_db = 2 }, { amp_id = "b", level_db = -1.5 }, { amp_id = "c" }, { amp_id = "", level_db = 9 } }
+  A.level_gains(three)
+  H.check(three[1].gain_db == 0 and three[2].gain_db == 3.5 and three[3].gain_db == nil and three[4].gain_db == nil,
+    "level gains: up to the loudest amp; amps without a reading, and whole-track results, get none")
   local again = { amp_id = "{AMP-1}", ref_guid = "{MASTER-GUID}", orig = orig, fixed = { offset = 0, flag = 0, phase = 0 } }
   t = A.track_put(t, again)
   H.check(#t.amps == 2, "record: re-aligned amp replaced, not added")

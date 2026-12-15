@@ -482,7 +482,8 @@ local function rotator_for(clone, r, which)
 end
 
 -- A/B: "orig" = as before Phase Align, "fixed" = with its corrections (a row with no result yet: as before).
--- level: with Level match on, the amp is evened out (the same in A and B, so A/B compares only the alignment).
+-- level: with Level match on, the amp is brought up to the loudest amp's level (the same in A and B, so A/B
+-- compares only the alignment).
 function S.hear(r, which, level)
   local clone = S.track_by_guid(r.clone_guid)
   if not (clone and r.orig) then return end
@@ -673,6 +674,16 @@ function S.save_record(r)
   reaper.GetSetMediaTrackInfo_String(clone, RECORD, A.encode_track(t), true)
 end
 
+-- One track's saved results (one row per amp, with Level match gains worked out), or {}.
+function S.track_rows(tr)
+  local _, txt = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
+  local t = txt ~= "" and A.decode_track(txt) or nil
+  if not t then return {} end
+  local rows = A.track_rows(t)
+  for _, r in ipairs(rows) do r.clone_guid = reaper.GetTrackGUID(tr) end
+  return rows
+end
+
 -- The saved results of every track aligned to `master` (one row per amp), in track order. The measuring data
 -- behind the live rotation readout is not saved (Re-align brings it back).
 function S.load_records(master)
@@ -846,7 +857,6 @@ local function align_one(job, cache)
   local vol = reaper.GetMediaTrackInfo_Value(clone, "D_VOL")
   if c_db and m_db and vol > 0 then
     r.level_db = c_db - 20 * math.log(vol, 10) - S.gain_db(clone) - m_db
-    r.gain_db = A.level_gain(r.level_db)
   end
   r.change_s = A.effective_offset(r.fixed.offset, r.fixed.flag, srate) - orig_s
   r.flipped = (r.fixed.phase ~= 0) ~= (r.orig.phase ~= 0)

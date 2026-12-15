@@ -87,12 +87,15 @@ end })
 package.preload["imgui"] = function() return function() return ImGui end end
 package.path = LIB .. "lib/?.lua;" .. package.path
 
--- Saved results from an earlier session: amp C1 aligned (flipped, -0.07 ms, +6 dB louder), C2 not yet.
+-- Saved results from an earlier session: amp C1 aligned (flipped, -0.07 ms, 6 dB louder than the master), amp C2
+-- aligned (-0.1 ms, as loud as the master, so 6 dB quieter than C1).
 local A = require("align")
 local orig = { offset = 0, flag = 1, phase = 0 }
 copy.ext["P_EXT:PhaseAlign_record"] = A.encode_track({ master = "{T1}", orig = orig, rot_added = false, amps = {
   { amp_id = "{C1}", amp_label = "Ampknob - Trivium Rhythm + IR Loader", run = "r1", status = "done", srate = 48000,
-    change_s = -0.00007, match = 0.71, fixed = { offset = -0.00007, flag = 0, phase = 1 }, rot = 0, level_db = 6 } } })
+    change_s = -0.00007, match = 0.71, fixed = { offset = -0.00007, flag = 0, phase = 1 }, rot = 0, level_db = 6 },
+  { amp_id = "{C2}", amp_label = "Guitar Rig 7", run = "r1", status = "done", srate = 48000,
+    change_s = -0.0001, match = 0.64, fixed = { offset = -0.0001, flag = 0, phase = 0 }, rot = 0, level_db = 0 } } })
 copy.info.D_PLAY_OFFSET, copy.info.I_PLAY_OFFSET_FLAG, copy.info.B_PHASE = -0.00007, 0, 1
 
 local chunk = assert(loadfile(LIB .. "PhaseAlign.lua"))
@@ -107,37 +110,39 @@ frame_once()
 assert(shown("Ampknob - Trivium Rhythm + IR Loader"), "amp 1 labelled after its plugins")
 assert(shown("Guitar Rig 7"), "amp 2 labelled")
 assert(not shown("GTune"), "pedal outside containers is not an amp")
-assert(shown("not aligned yet"), "amp 2 not aligned yet")
-assert(shown("+6.0 dB"), "loudness shown")
+assert(shown("loudest") and shown("-6.0 dB"), "loudness compared with the loudest amp")
 assert(shown("Align all amps"), "Align all amps offered")
 print("ok: amps listed and labelled")
 
--- Click amp 2: it turns on, amp 1 off; the track goes back to its original settings (not aligned).
+-- Click amp 2: it turns on, amp 1 off; its alignment, and Level match brings it up 6 dB to amp 1's level.
 CLICK = "Guitar Rig 7"; frame_once(); CLICK = nil
 assert(copy.fx[3].on and not copy.fx[2].on and copy.fx[1].on, "amp 2 on, amp 1 off, pedal stays on")
-assert(copy.info.B_PHASE == 0 and copy.info.D_PLAY_OFFSET == 0 and copy.info.I_PLAY_OFFSET_FLAG == 1, "amp 2: original settings")
-print("ok: click switches amp")
+assert(copy.info.B_PHASE == 0 and math.abs(copy.info.D_PLAY_OFFSET + 0.0001) < 1e-12, "amp 2 alignment")
+local g = copy.fx[#copy.fx]
+assert(g.renamed == "Phase Align level match" and g.on and g.p[0] == 6 and g.p[1] == 150, "amp 2 up +6 dB, no ceiling")
+print("ok: click switches amp, quieter amp brought up")
 
--- Key 1: back to amp 1, its alignment and level match (-6 dB) in place.
+-- Key 1: back to amp 1 (the loudest): its alignment, and no level change.
 KEY = ImGui.Key_1; frame_once(); KEY = nil
 assert(copy.fx[2].on and not copy.fx[3].on, "key 1 -> amp 1")
 assert(copy.info.B_PHASE == 1 and math.abs(copy.info.D_PLAY_OFFSET + 0.00007) < 1e-12, "amp 1 alignment back")
-local g = copy.fx[#copy.fx]
-assert(g.renamed == "Phase Align level match" and g.on and g.p[0] == -6 and g.p[1] == 150, "level match -6 dB, no ceiling")
-print("ok: key switches amp, level match applied")
+assert(not g.on, "loudest amp: level match adds nothing")
+KEY = ImGui.Key_2; frame_once(); KEY = nil
+assert(g.on and g.p[0] == 6, "key 2 -> amp 2 brought up again")
+print("ok: keys switch amps")
 
 -- Level match off, then on.
 CLICK = "Level match"; frame_once(); CLICK = nil
 assert(not g.on, "level match off")
 CLICK = "Level match"; frame_once(); CLICK = nil
-assert(g.on and g.p[0] == -6, "level match on again")
+assert(g.on and g.p[0] == 6, "level match on again")
 print("ok: level match toggles")
 
 -- A/B: original keeps the amp and the level, reverts the alignment.
 CLICK = "Hearing: corrected"; frame_once(); CLICK = nil
-assert(copy.info.B_PHASE == 0 and copy.fx[2].on and g.on, "A/B original")
+assert(copy.info.D_PLAY_OFFSET == 0 and copy.fx[3].on and g.on, "A/B original")
 CLICK = "Hearing: ORIGINAL"; frame_once(); CLICK = nil
-assert(copy.info.B_PHASE == 1, "A/B corrected")
+assert(math.abs(copy.info.D_PLAY_OFFSET + 0.0001) < 1e-12, "A/B corrected")
 print("ok: A/B")
 
 -- Amps... popup: leave container 2 out, then choose the GTune plugin as an amp.

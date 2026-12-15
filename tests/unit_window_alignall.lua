@@ -134,13 +134,15 @@ assert(t.orig.offset == 0 and t.orig.flag == 1 and t.orig.phase == 0, "shared or
 assert(copy.fx[2].on and not copy.fx[3].on, "back on amp 1 (the one that was on)")
 assert(math.abs(copy.info.D_PLAY_OFFSET * SR + 30) < 0.3 and copy.info.B_PHASE == 1, "amp 1's alignment in place")
 local gfx; for _, f in ipairs(copy.fx) do if f.renamed == "Phase Align level match" then gfx = f end end
-assert(gfx and gfx.on and math.abs(gfx.p[0] + 6) < 0.15, "level match -6 dB on amp 1")
+assert(not gfx or not gfx.on, "amp 1 is the loudest: Level match adds nothing")
 print("undo point: " .. undo[#undo])
--- Switch to amp 2: its own alignment and +6 dB level match.
+-- Switch to amp 2: its own alignment, brought up 12 dB to amp 1's level.
 KEY = ImGui.Key_2; frame_once(); KEY = nil
+for _, f in ipairs(copy.fx) do if f.renamed == "Phase Align level match" then gfx = f end end
 assert(copy.fx[3].on and math.abs(copy.info.D_PLAY_OFFSET * SR + 50) < 0.3 and copy.info.B_PHASE == 0, "amp 2 alignment")
-assert(math.abs(gfx.p[0] - 6) < 0.15, "level match +6 dB on amp 2")
--- Both now play equally loud and lined up: render each and compare with the master.
+assert(gfx and gfx.on and math.abs(gfx.p[0] - 12.04) < 0.15, "amp 2 brought up about 12 dB")
+-- Both now play lined up and equally loud (as loud as amp 1, 6 dB above the master).
+local levels = {}
 for _, k in ipairs({ ImGui.Key_1, ImGui.Key_2 }) do
   KEY = k; frame_once(); KEY = nil
   local out = S.render(copy)
@@ -148,8 +150,11 @@ for _, k in ipairs({ ImGui.Key_1, ImGui.Key_2 }) do
   local m = X.measure(dry, out, SR)
   local e1, e2 = 0, 0
   for i = 1, #dry do e1 = e1 + dry[i] ^ 2; e2 = e2 + out[i] ^ 2 end
-  print(string.format("after switching: lag %.3f, polarity %d, level vs master %+.2f dB", m.lag, m.polarity, 10 * math.log(e2 / e1, 10)))
-  assert(math.abs(m.lag) < 0.3 and m.polarity > 0 and math.abs(10 * math.log(e2 / e1, 10)) < 0.2)
+  local lv = 10 * math.log(e2 / e1, 10)
+  levels[#levels + 1] = lv
+  print(string.format("after switching: lag %.3f, polarity %d, level vs master %+.2f dB", m.lag, m.polarity, lv))
+  assert(math.abs(m.lag) < 0.3 and m.polarity > 0 and math.abs(lv - 6.02) < 0.2)
 end
+assert(math.abs(levels[1] - levels[2]) < 0.2, "both amps equally loud")
 print("renders: " .. renders)
 print("mock align-all test: all passed")

@@ -1,10 +1,13 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.7.1
+-- @version 0.7.2
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
---   The track in the menu is always shown, with its Amps... button, also before anything is aligned or chosen.
+--   Level match evens the amps out against each other: the loudest amp stays as it is and the quieter ones are
+--   brought up to it (it used to match every amp to the master, which turned louder amps down). Each amp's dB
+--   readout now compares it with the loudest amp.
 --
+--   0.7.1: the track in the menu is always shown, with its Amps... button.
 --   0.7.0:
 --   Compare amps on the copy track. Put each amp (with its own pedals or cab, if it has any) in its own container
 --   in the copy's FX chain; Phase Align lists them, named after the plugins in them.
@@ -291,16 +294,12 @@ local function finisher(targets)
     for _, t in ipairs(targets) do
       if valid(t.tr) and t.amp_id ~= "" then
         local g = guid(t.tr)
-        local r, base
-        for _, x in ipairs(results) do
-          if x.clone_guid == g and (x.status == "done" or x.status == "weak") then
-            base = base or x
-            if x.amp_id == t.amp_id then r = x end
-          end
+        -- The saved results (this run's included) carry each amp's Level match gain.
+        local saved = S.track_rows(t.tr)
+        local r, base = nil, saved[1] or base_for(g)
+        for _, x in ipairs(saved) do
+          if x.amp_id == t.amp_id then r = x end
         end
-        local old = row_for(g, t.amp_id)
-        r = r or (old and old.fixed and old) or nil
-        base = base or base_for(g)
         S.select_amp(t.tr, t.amp_id)
         if r then
           S.hear(r, "fixed", st.level)
@@ -438,8 +437,8 @@ local function toggle_level()
   reaper.Undo_EndBlock2(0, name, -1)
   pushed(name, "level")
   redraw()
-  set_status(st.level and "Level match on: every amp plays as loud as the master (the fader still sets the blend)."
-    or "Level match off: each amp plays at its own level.", OK_COL)
+  set_status(st.level and "Level match on: every amp plays as loud as the loudest amp." or
+    "Level match off: each amp plays at its own level.", OK_COL)
 end
 
 local function pct(v) return string.format("%d %%", math.floor(v * 100 + 0.5)) end
@@ -545,12 +544,14 @@ local function lit_button(label, on, col, hov, w)
 end
 
 local function level_text(r)
-  if not r.level_db then return "" end
-  return string.format("%+.1f dB", r.level_db)
+  if not r.vs_loudest then return "" end
+  if r.vs_loudest > -0.05 then return "loudest" end
+  return string.format("%.1f dB", r.vs_loudest)
 end
 
-local LEVEL_TIP = "How loud this amp is compared with the master (before the copy's fader).\n" ..
-  "With Level match on, it is evened out so every amp plays as loud as the master; the fader still sets the blend."
+local LEVEL_TIP = "How loud this amp is compared with the loudest amp on this track.\n" ..
+  "Level match brings the quieter amps up to the loudest, so you compare tones, not volume.\n" ..
+  "The loudest amp stays as it is; the track's fader still sets the blend with the master."
 
 -- The details of one result: what was done, notes, rotation, range.
 local function details(r)
@@ -643,7 +644,7 @@ local function track_block(tr, keys_here)
       if r.rot_touched and math.abs(r.rot) >= 0.5 then text = text .. string.format(", rotation %d°", math.floor(r.rot + 0.5)) end
       if r.match then text = text .. "   match " .. pct(r.match) end
       ImGui.TextColored(ctx, r.status == "weak" and WARN_COL or OK_COL, text)
-      if r.level_db then
+      if r.vs_loudest then
         ImGui.SameLine(ctx)
         ImGui.TextColored(ctx, DIM_COL, "   " .. level_text(r))
         if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, LEVEL_TIP) end
