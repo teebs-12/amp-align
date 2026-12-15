@@ -452,14 +452,11 @@ function S.best_rotation(r, sign)
   return name
 end
 
--- After an undo: read back the rotation and timing actually in effect on the clone.
+-- A row read again from its record (after undo / redo, or a change in the window) keeps its measuring data: work
+-- out where the saved timing sits relative to the measurement.
 function S.sync(r)
-  local clone = S.track_by_guid(r.clone_guid)
-  if not (clone and r.an) then return end
-  r.rot = S.rotator_state(clone)
-  local f = S.read_fix(clone)
-  r.shift = (r.off_an - A.effective_offset(f.offset, f.flag, r.srate)) * r.srate
-  r.change_s = r.change_an - r.shift / r.srate
+  if not (r.an and r.fixed) then return end
+  r.shift = (r.off_an - A.effective_offset(r.fixed.offset, r.fixed.flag, r.srate)) * r.srate
 end
 
 -- Predicted match (-1..1) with the rotator at v degrees, or nil while the direction is unknown.
@@ -468,25 +465,195 @@ function S.predicted(r, v, sign)
   return X.rotated(r.an, sign * (v - r.rot0), r.shift)
 end
 
--- A/B: "orig" = as before Phase Align, "fixed" = with its corrections.
-function S.hear(r, which)
-  local clone = S.track_by_guid(r.clone_guid)
-  if not (clone and r.orig and r.fixed) then return end
-  S.write_fix(clone, which == "orig" and r.orig or r.fixed)
+-- The Phase Rotator as r should have it: the amp's own angle if it was turned for that amp, otherwise as it was
+-- before Phase Align (switched off again if Phase Align added it).
+local function rotator_for(clone, r, which)
   local fx = S.find_rotator(clone)
-  if fx and r.rot_touched then
-    if which == "orig" then
-      if r.rot_added then
-        reaper.TrackFX_SetEnabled(clone, fx, false)
-      elseif r.rot_start then
-        reaper.TrackFX_SetEnabled(clone, fx, r.rot_start.on)
-        reaper.TrackFX_SetParam(clone, fx, 0, r.rot_start.v)
-      end
-    else
-      reaper.TrackFX_SetEnabled(clone, fx, true)
-      reaper.TrackFX_SetParam(clone, fx, 0, r.rot)
+  if not fx then return end
+  if which == "fixed" and r.fixed and r.rot_touched then
+    reaper.TrackFX_SetEnabled(clone, fx, true)
+    reaper.TrackFX_SetParam(clone, fx, 0, r.rot)
+  elseif r.rot_added then
+    reaper.TrackFX_SetEnabled(clone, fx, false)
+  elseif r.rot_start then
+    reaper.TrackFX_SetEnabled(clone, fx, r.rot_start.on)
+    reaper.TrackFX_SetParam(clone, fx, 0, r.rot_start.v)
+  end
+end
+
+-- A/B: "orig" = as before Phase Align, "fixed" = with its corrections (a row with no result yet: as before).
+-- level: with Level match on, the amp is evened out (the same in A and B, so A/B compares only the alignment).
+function S.hear(r, which, level)
+  local clone = S.track_by_guid(r.clone_guid)
+  if not (clone and r.orig) then return end
+  S.write_fix(clone, (which == "orig" or not r.fixed) and r.orig or r.fixed)
+  rotator_for(clone, r, which)
+  if (r.amp_id or "") ~= "" then S.set_gain(clone, level and r.fixed and r.gain_db or nil) end
+end
+
+-- How the track is set now, for row r: "fixed", "orig" or "other" (changed by hand, or another amp's settings).
+function S.state_of(r)
+  local clone = S.track_by_guid(r.clone_guid)
+  if not (clone and r.fixed) then return "other" end
+  local now = S.read_fix(clone)
+  if A.same_fix(now, r.fixed, r.srate) then return "fixed" end
+  if A.same_fix(now, r.orig, r.srate) then return "orig" end
+  return "other"
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Amps: every top-level container in the copy's FX chain is one amp choice (REAPER 7.06+), and plugins outside
+-- containers can be chosen as amps too ("Amps..." in the window). Only the chosen amp is on; everything else in
+-- the chain (pedals in front, a shared cab) stays as it is.
+
+local CHOICES = "P_EXT:PhaseAlign_amps" -- "+{guid}" = plugin chosen as an amp, "-{guid}" = container left out
+local GAIN_NAME = "Phase Align level match"
+
+local PREFIXES = { "VST3i", "VST3", "VSTi", "VST2", "VST", "AUi", "AU", "JSFX", "JS", "CLAPi", "CLAP", "LV2i", "LV2",
+  "DXi", "DX" }
+
+-- "VST3: Ampknob - Trivium Rhythm (Bogren Digital)" -> "Ampknob - Trivium Rhythm"
+function S.short_name(name)
+  for _, p in ipairs(PREFIXES) do
+    if name:sub(1, #p + 1) == p .. ":" then
+      name = name:sub(#p + 2)
+      break
     end
   end
+  name = name:gsub("^%s+", ""):gsub("%s*%b()$", "")
+  return name
+end
+
+local function fx_name(tr, fx)
+  local _, n = reaper.TrackFX_GetFXName(tr, fx, "")
+  return S.short_name(n)
+end
+
+local function cfg(tr, fx, key)
+  local ok, v = reaper.TrackFX_GetNamedConfigParm(tr, fx, key)
+  return ok and v or ""
+end
+
+local function is_container(tr, fx)
+  return cfg(tr, fx, "fx_type"):lower() == "container" or cfg(tr, fx, "fx_name"):lower() == "container"
+end
+
+local function is_ours(tr, fx)
+  return cfg(tr, fx, "renamed_name") == GAIN_NAME or cfg(tr, fx, "fx_ident"):find("phase_adjust", 1, true) ~= nil
+end
+
+-- A container is named after the plugins in it (or its own name, if you renamed it).
+local function container_label(tr, fx)
+  local own = cfg(tr, fx, "renamed_name")
+  if own ~= "" then return own, own end
+  local names = {}
+  for j = 0, (tonumber(cfg(tr, fx, "container_count")) or 0) - 1 do
+    local id = tonumber(cfg(tr, fx, "container_item." .. j))
+    if id then names[#names + 1] = fx_name(tr, id) end
+  end
+  if #names == 0 then return "(empty container)", "" end
+  return table.concat(names, " + "), table.concat(names, "\n")
+end
+
+local function read_choices(tr)
+  local _, txt = reaper.GetSetMediaTrackInfo_String(tr, CHOICES, "", false)
+  local set = {}
+  for sign, g in txt:gmatch("([+-])(%b{})") do set[g] = sign end
+  return set
+end
+
+-- Every top-level plugin and container except Phase Align's own: { id, fx, label, full, container, chosen, on }.
+function S.chain(tr)
+  local set, out = read_choices(tr), {}
+  for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    if not is_ours(tr, i) then
+      local e = { id = reaper.TrackFX_GetFXGUID(tr, i), fx = i, on = reaper.TrackFX_GetEnabled(tr, i) }
+      e.container = is_container(tr, i)
+      if e.container then
+        e.label, e.full = container_label(tr, i)
+        e.chosen = set[e.id] ~= "-"
+      else
+        e.label = fx_name(tr, i)
+        e.full = e.label
+        e.chosen = set[e.id] == "+"
+      end
+      out[#out + 1] = e
+    end
+  end
+  return out
+end
+
+-- The amp choices, in chain order.
+function S.amps(tr)
+  local out = {}
+  for _, e in ipairs(S.chain(tr)) do
+    if e.chosen then out[#out + 1] = e end
+  end
+  return out
+end
+
+-- The amp that is on (the first, if several are), and how many are on.
+function S.active_amp(amps)
+  local first, n = nil, 0
+  for _, a in ipairs(amps) do
+    if a.on then
+      n = n + 1
+      first = first or a
+    end
+  end
+  return first, n
+end
+
+-- Turn amp `id` on and the other amps off.
+function S.select_amp(tr, id)
+  for _, a in ipairs(S.amps(tr)) do
+    if a.on ~= (a.id == id) then reaper.TrackFX_SetEnabled(tr, a.fx, a.id == id) end
+  end
+end
+
+-- Choose or leave out one plugin / container as an amp. One undo point; returns its name.
+function S.set_choice(tr, e, chosen)
+  local set = read_choices(tr)
+  if e.container then set[e.id] = (not chosen) and "-" or nil else set[e.id] = chosen and "+" or nil end
+  local parts = {}
+  for g, sign in pairs(set) do parts[#parts + 1] = sign .. g end
+  table.sort(parts)
+  reaper.Undo_BeginBlock2(0)
+  reaper.GetSetMediaTrackInfo_String(tr, CHOICES, table.concat(parts, " "), true)
+  local name = "Phase Align: amp choices on track " .. S.track_number(tr)
+  reaper.Undo_EndBlock2(0, name, -1)
+  return name
+end
+
+-- Level match: REAPER's stock Volume Adjustment at the end of the chain, renamed "Phase Align level match".
+function S.find_gain(tr)
+  for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    if cfg(tr, i, "renamed_name") == GAIN_NAME then return i end
+  end
+end
+
+-- dB now applied by it (0 when off or not there).
+function S.gain_db(tr)
+  local fx = S.find_gain(tr)
+  if not fx or not reaper.TrackFX_GetEnabled(tr, fx) then return 0 end
+  return (reaper.TrackFX_GetParam(tr, fx, 0))
+end
+
+-- Set it to db (nil or about 0: switched off; it is added the first time it is needed).
+function S.set_gain(tr, db)
+  local fx = S.find_gain(tr)
+  if not db or math.abs(db) < 0.05 then
+    if fx then reaper.TrackFX_SetEnabled(tr, fx, false) end
+    return
+  end
+  if not fx then
+    fx = reaper.TrackFX_AddByName(tr, "JS:utility/volume", false, -1)
+    if not fx or fx < 0 then return end
+    reaper.TrackFX_SetNamedConfigParm(tr, fx, "renamed_name", GAIN_NAME)
+    reaper.TrackFX_SetParam(tr, fx, 1, 150) -- its "Max Volume" would otherwise clip at 0 dB
+  end
+  reaper.TrackFX_SetEnabled(tr, fx, true)
+  reaper.TrackFX_SetParam(tr, fx, 0, db)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -497,30 +664,30 @@ local RECORD = "P_EXT:PhaseAlign_record"
 
 function S.new_run_id() return string.format("%x-%06x", os.time(), math.random(0, 0xffffff)) end
 
--- Write r's result onto its copy track.
+-- Write r's result onto its copy track (next to the results of its other amps).
 function S.save_record(r)
   local clone = S.track_by_guid(r.clone_guid)
   if not (clone and r.orig and r.fixed) then return end
-  reaper.GetSetMediaTrackInfo_String(clone, RECORD, A.encode_record(r), true)
+  local _, txt = reaper.GetSetMediaTrackInfo_String(clone, RECORD, "", false)
+  local t = A.track_put(A.decode_track(txt), r)
+  reaper.GetSetMediaTrackInfo_String(clone, RECORD, A.encode_track(t), true)
 end
 
--- The saved results of every track aligned to `master`, in track order. The measuring data behind the live
--- rotation readout is not saved (Re-align brings it back).
+-- The saved results of every track aligned to `master` (one row per amp), in track order. The measuring data
+-- behind the live rotation readout is not saved (Re-align brings it back).
 function S.load_records(master)
   local mg = reaper.GetTrackGUID(master)
   local out = {}
   for i = 0, reaper.CountTracks(0) - 1 do
     local tr = reaper.GetTrack(0, i)
     local _, txt = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
-    local r = txt ~= "" and tr ~= master and A.decode_record(txt) or nil
-    if r and r.ref_guid == mg then
-      r.clone_guid, r.clone_label, r.ref_label = reaper.GetTrackGUID(tr), S.track_label(tr), S.track_label(master)
-      r.loaded = true
-      local now = S.read_fix(tr)
-      local is_orig, is_fixed = A.same_fix(now, r.orig, r.srate), A.same_fix(now, r.fixed, r.srate)
-      r.hearing_orig = is_orig and not is_fixed
-      r.drifted = not (is_orig or is_fixed) -- offset or polarity changed by hand since
-      out[#out + 1] = r
+    local t = txt ~= "" and tr ~= master and A.decode_track(txt) or nil
+    if t and t.master == mg then
+      for _, r in ipairs(A.track_rows(t)) do
+        r.clone_guid, r.clone_label, r.ref_label = reaper.GetTrackGUID(tr), S.track_label(tr), S.track_label(master)
+        r.loaded = true
+        out[#out + 1] = r
+      end
     end
   end
   return out
@@ -532,7 +699,8 @@ end
 function S.is_clean(tr)
   local f = S.read_fix(tr)
   local _, rec = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
-  return A.effective_offset(f.offset, f.flag, 48000) == 0 and f.phase == 0 and not S.find_rotator(tr) and rec == ""
+  return A.effective_offset(f.offset, f.flag, 48000) == 0 and f.phase == 0 and not S.find_rotator(tr)
+    and not S.find_gain(tr) and rec == ""
 end
 
 function S.reset(tr)
@@ -544,7 +712,7 @@ function S.reset(tr)
   reaper.SetMediaTrackInfo_Value(tr, "I_PLAY_OFFSET_FLAG", (flag & ~2) | 1) -- REAPER's default: 0, switched off
   reaper.SetMediaTrackInfo_Value(tr, "B_PHASE", 0)
   for _ = 1, 16 do
-    local fx = S.find_rotator(tr)
+    local fx = S.find_rotator(tr) or S.find_gain(tr)
     if not fx then break end
     reaper.TrackFX_Delete(tr, fx)
   end
@@ -563,7 +731,8 @@ function S.records_sig()
   for i = 0, reaper.CountTracks(0) - 1 do
     local tr = reaper.GetTrack(0, i)
     local _, txt = reaper.GetSetMediaTrackInfo_String(tr, RECORD, "", false)
-    if txt ~= "" then parts[#parts + 1] = reaper.GetTrackGUID(tr) .. "\n" .. txt end
+    local _, ch = reaper.GetSetMediaTrackInfo_String(tr, CHOICES, "", false)
+    if txt ~= "" or ch ~= "" then parts[#parts + 1] = reaper.GetTrackGUID(tr) .. "\n" .. ch .. "\n" .. txt end
   end
   return table.concat(parts, "\n--\n")
 end
@@ -571,11 +740,19 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 -- Aligning
 
+local function rms_db(buf)
+  local sum = 0
+  for i = 1, #buf do sum = sum + buf[i] * buf[i] end
+  if #buf == 0 or sum <= 0 then return nil end
+  return 10 * math.log(sum / #buf, 10)
+end
+
 local function align_one(job, cache)
   local clone, ref = job.clone, job.ref
   local r = {
     clone_guid = reaper.GetTrackGUID(clone), ref_guid = reaper.GetTrackGUID(ref),
     clone_label = S.track_label(clone), ref_label = S.track_label(ref), why = job.why,
+    amp_id = job.amp_id or "", amp_label = job.amp_label,
     notes = {},
   }
   local t0, t1, range_why = S.analysis_range(clone)
@@ -602,9 +779,10 @@ local function align_one(job, cache)
   r.orig = S.read_fix(clone)
   local orig_s = A.effective_offset(r.orig.offset, r.orig.flag, srate)
   local cur = orig_s
-  local flipped, prev_lag = false, nil
+  local flipped, prev_lag, last_audio = false, nil, nil
   for pass = 1, S.MAX_PASSES do
     local audio, err = S.render(clone, t0, t1)
+    last_audio = audio
     if not audio then
       r.status, r.message = "error", "rendering the clone failed: " .. tostring(err)
       break
@@ -655,11 +833,20 @@ local function align_one(job, cache)
     if k:sub(1, #r.clone_guid) == r.clone_guid then cache[k] = nil end
   end
   r.fixed = S.read_fix(clone)
-  -- Aligned to this master before: A/B's "original" stays the settings from before the first alignment.
-  local prev = job.prev
-  if prev and prev.ref_guid == r.ref_guid and prev.orig then
-    r.orig, r.rot_added, r.rot_start, r.rot_touched = prev.orig, prev.rot_added, prev.rot_start, prev.rot_touched
+  -- Aligned to this master before (this amp or another): A/B's "original" stays the settings from before the first
+  -- alignment, and the Phase Rotator stays as it was found.
+  local base, prev = job.base or job.prev, job.prev
+  if base and base.ref_guid == r.ref_guid and base.orig then
+    r.orig, r.rot_added, r.rot_start = base.orig, base.rot_added, base.rot_start
     orig_s = A.effective_offset(r.orig.offset, r.orig.flag, srate)
+  end
+  if prev and prev.ref_guid == r.ref_guid and (prev.amp_id or "") == r.amp_id then r.rot_touched = prev.rot_touched end
+  -- Loudness of the copy before its fader (and before the level match), compared with the master as heard.
+  local c_db, m_db = last_audio and rms_db(last_audio), rms_db(ref_audio)
+  local vol = reaper.GetMediaTrackInfo_Value(clone, "D_VOL")
+  if c_db and m_db and vol > 0 then
+    r.level_db = c_db - 20 * math.log(vol, 10) - S.gain_db(clone) - m_db
+    r.gain_db = A.level_gain(r.level_db)
   end
   r.change_s = A.effective_offset(r.fixed.offset, r.fixed.flag, srate) - orig_s
   r.flipped = (r.fixed.phase ~= 0) ~= (r.orig.phase ~= 0)
@@ -680,7 +867,22 @@ local function align_one(job, cache)
 end
 
 -- Align every job. Returns the results (one per job) and the undo point's name.
-function S.run(jobs)
+-- Before measuring an amp: only that amp on, its own earlier result in place (or the track as it was before Phase
+-- Align, for an amp not aligned yet), level match off so the loudness reading is the amp's own.
+local function prepare_amp(job)
+  if (job.amp_id or "") == "" then return end
+  S.select_amp(job.clone, job.amp_id)
+  if job.prev and job.prev.fixed then
+    S.hear(job.prev, "fixed", false)
+  elseif job.base then
+    S.hear({ clone_guid = job.base.clone_guid, amp_id = job.amp_id, orig = job.base.orig,
+      rot_added = job.base.rot_added, rot_start = job.base.rot_start }, "orig", false)
+  end
+  S.set_gain(job.clone, nil)
+end
+
+-- finish(results), if given, runs at the end inside the same undo point (e.g. to switch back to the amp you had on).
+function S.run(jobs, finish)
   if reaper.GetPlayState() & 1 ~= 0 then reaper.OnStopButton() end
   local st = save_state()
   reaper.Undo_BeginBlock2(0)
@@ -688,23 +890,31 @@ function S.run(jobs)
   unsolo_all(st)
   local cache, results = {}, {}
   local run = S.new_run_id()
+  local bases = {} -- per track: the first result of this run, for amps that track had no result for before
   local ok, err = pcall(function()
     for _, job in ipairs(jobs) do
       if reaper.ValidatePtr(job.clone, "MediaTrack*") and reaper.ValidatePtr(job.ref, "MediaTrack*") then
+        local g = reaper.GetTrackGUID(job.clone)
+        job.base = job.base or bases[g] -- every amp starts from the track as it was before Phase Align
+        prepare_amp(job)
         local r = align_one(job, cache)
         r.run = run
-        if r.status == "done" or r.status == "weak" then S.save_record(r) end
+        if r.status == "done" or r.status == "weak" then
+          S.save_record(r)
+          bases[g] = bases[g] or r
+        end
         results[#results + 1] = r
       end
     end
+    if finish then finish(results) end
   end)
   restore_state(st)
   reaper.PreventUIRefresh(-1)
   local parts = {}
   for _, r in ipairs(results) do
     if r.change_s and (math.abs(r.change_s * (r.srate or 48000)) >= A.LAG_TOLERANCE or r.flipped) then
-      parts[#parts + 1] = string.format("track %s %+.2f ms%s", r.clone_label:match("^Track (%d+)") or "?",
-        r.change_s * 1000, r.flipped and " polarity flipped" or "")
+      parts[#parts + 1] = string.format("track %s%s %+.2f ms%s", r.clone_label:match("^Track (%d+)") or "?",
+        r.amp_label and (" (" .. r.amp_label .. ")") or "", r.change_s * 1000, r.flipped and " polarity flipped" or "")
     end
   end
   local undo_name = "Phase Align: " .. (#parts > 0 and table.concat(parts, ", ") or "no change")

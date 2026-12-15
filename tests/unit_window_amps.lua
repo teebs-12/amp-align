@@ -1,0 +1,159 @@
+-- The window with amps, on a stand-in REAPER: labels, switching by click and key, level match, A/B, Amps..., Reset.
+-- Stand-in REAPER + ImGui: runs PhaseAlign.lua's window code on a copy track with two amp containers.
+local LIB = "./"
+local function T(n, name, fx) return { guid = "{T" .. n .. "}", name = name, fx = fx or {}, ext = {},
+  info = { D_PLAY_OFFSET = 0, I_PLAY_OFFSET_FLAG = 1, B_PHASE = 0, IP_TRACKNUMBER = n, D_VOL = 1 } } end
+local function FX(name, opts) opts = opts or {}; return { name = name, guid = opts.guid or ("{" .. name .. "}"), on = opts.on ~= false,
+  type = opts.type or "VST3", kids = opts.kids, renamed = opts.renamed or "", ident = opts.ident or name, p = { [0] = 0, [1] = 0 } } end
+local master = T(1, "L squishy", { FX("VST3: Archetype Nolly X (Neural DSP)") })
+local copy = T(2, "L squishy", {
+  FX("VST: GTune (GVST)"),
+  FX("Container", { type = "Container", guid = "{C1}", kids = { FX("VST3: Ampknob - Trivium Rhythm (Bogren Digital)"), FX("VST3: IR Loader (X)") } }),
+  FX("Container", { type = "Container", guid = "{C2}", on = false, kids = { FX("VST3: Guitar Rig 7 (Native Instruments)") } }),
+})
+local tracks = { master, copy, T(3, "other") }
+local selected = master
+local undo = {}
+local function fxat(t, i)
+  if i >= 0x2000000 then local x = i - 0x2000000; return t._addr[x] end
+  return t.fx[i + 1]
+end
+reaper = setmetatable({
+  CountTracks = function() return #tracks end,
+  GetTrack = function(_, i) return tracks[i + 1] end,
+  GetSelectedTrack = function() return selected end,
+  GetTrackGUID = function(t) return t.guid end,
+  ValidatePtr = function(t) return t ~= nil end,
+  GetTrackName = function(t) return true, t.name end,
+  GetMediaTrackInfo_Value = function(t, k) return t.info[k] or 0 end,
+  SetMediaTrackInfo_Value = function(t, k, v) t.info[k] = v end,
+  GetSetMediaTrackInfo_String = function(t, k, v, set) if set then t.ext[k] = v end return true, t.ext[k] or "" end,
+  TrackFX_GetCount = function(t) return #t.fx end,
+  TrackFX_GetFXName = function(t, i) local f = fxat(t, i); return true, f.renamed ~= "" and f.renamed or f.name end,
+  TrackFX_GetFXGUID = function(t, i) return fxat(t, i).guid end,
+  TrackFX_GetEnabled = function(t, i) return fxat(t, i).on end,
+  TrackFX_SetEnabled = function(t, i, on) fxat(t, i).on = on end,
+  TrackFX_GetParam = function(t, i, p) return fxat(t, i).p[p] end,
+  TrackFX_SetParam = function(t, i, p, v) fxat(t, i).p[p] = v end,
+  TrackFX_Delete = function(t, i) table.remove(t.fx, i + 1) end,
+  TrackFX_SetNamedConfigParm = function(t, i, k, v) if k == "renamed_name" then fxat(t, i).renamed = v end return true end,
+  TrackFX_GetNamedConfigParm = function(t, i, k)
+    local f = fxat(t, i)
+    if k == "fx_type" then return true, f.type end
+    if k == "renamed_name" then return true, f.renamed end
+    if k == "fx_ident" then return true, f.ident end
+    if k == "container_count" then return true, tostring(#(f.kids or {})) end
+    local j = k:match("^container_item%.(%d+)$")
+    if j then t._addr = t._addr or {}; local a = #t._addr + 1; t._addr[a] = f.kids[tonumber(j) + 1]; return true, tostring(0x2000000 + a) end
+    return false, ""
+  end,
+  TrackFX_AddByName = function(t, name) local f = FX(name == "JS:utility/volume" and "JS: Volume Adjustment" or name,
+    { type = "JS", ident = name }); f.p[0] = 6; t.fx[#t.fx + 1] = f; return #t.fx - 1 end,
+  Undo_BeginBlock2 = function() end,
+  Undo_EndBlock2 = function(_, n) undo[#undo + 1] = n end,
+  Undo_CanUndo2 = function() return undo[#undo] end,
+  Undo_OnStateChangeEx2 = function(_, n) undo[#undo + 1] = n end,
+  GetExtState = function() return "" end, SetExtState = function() end,
+  time_precise = function() return os.clock() * 1000 end,
+  ImGui_GetBuiltinPath = function() return "/nonexistent" end,
+  set_action_options = function() end, atexit = function() end,
+  defer = function() end, ShowConsoleMsg = function(m) io.stderr:write(m) end, ShowMessageBox = function(m) print(m) end,
+  TrackList_AdjustWindows = function() end, UpdateArrange = function() end, PreventUIRefresh = function() end,
+  CountTrackMediaItems = function() return 0 end,
+}, { __index = function(_, k) error("reaper." .. k .. " not stubbed", 2) end })
+
+-- ImGui stub: buttons whose label contains CLICK are clicked; KEY is the key pressed.
+CLICK, KEY = nil, nil
+SHOWN = {}
+local ImGui = setmetatable({}, { __index = function(t, k)
+  if k:match("^[A-Z][%w]*_") then return k end -- constants
+  return function(ctx, label, ...)
+    if k == "Begin" then return true, true end
+    if k == "Button" or k == "SmallButton" or k == "Selectable" then
+      if type(label) == "string" then SHOWN[#SHOWN + 1] = label end
+      return CLICK ~= nil and type(label) == "string" and label:find(CLICK, 1, true) ~= nil
+    end
+    if k == "BeginPopup" then return POPUP == true end
+    if k == "IsKeyPressed" then return label == KEY end
+    if k == "IsWindowFocused" then return true end
+    if k == "SliderInt" then return false, select(1, ...) end
+    if k == "Text" or k == "TextColored" then
+      local s = k == "Text" and label or select(1, ...)
+      SHOWN[#SHOWN + 1] = s
+    end
+    return false
+  end
+end })
+package.preload["imgui"] = function() return function() return ImGui end end
+package.path = LIB .. "lib/?.lua;" .. package.path
+
+-- Saved results from an earlier session: amp C1 aligned (flipped, -0.07 ms, +6 dB louder), C2 not yet.
+local A = require("align")
+local orig = { offset = 0, flag = 1, phase = 0 }
+copy.ext["P_EXT:PhaseAlign_record"] = A.encode_track({ master = "{T1}", orig = orig, rot_added = false, amps = {
+  { amp_id = "{C1}", amp_label = "Ampknob - Trivium Rhythm + IR Loader", run = "r1", status = "done", srate = 48000,
+    change_s = -0.00007, match = 0.71, fixed = { offset = -0.00007, flag = 0, phase = 1 }, rot = 0, level_db = 6 } } })
+copy.info.D_PLAY_OFFSET, copy.info.I_PLAY_OFFSET_FLAG, copy.info.B_PHASE = -0.00007, 0, 1
+
+local chunk = assert(loadfile(LIB .. "PhaseAlign.lua"))
+-- expose the window's locals through debug: run main chunk, then grab frame via upvalue of loop
+local captured
+reaper.defer = function(f) captured = captured or f end
+chunk()
+local function frame_once() SHOWN = {}; captured() end
+local function shown(pat) for _, s in ipairs(SHOWN) do if tostring(s):find(pat, 1, true) then return true end end end
+
+frame_once()
+assert(shown("Ampknob - Trivium Rhythm + IR Loader"), "amp 1 labelled after its plugins")
+assert(shown("Guitar Rig 7"), "amp 2 labelled")
+assert(not shown("GTune"), "pedal outside containers is not an amp")
+assert(shown("not aligned yet"), "amp 2 not aligned yet")
+assert(shown("+6.0 dB"), "loudness shown")
+assert(shown("Align all amps"), "Align all amps offered")
+print("ok: amps listed and labelled")
+
+-- Click amp 2: it turns on, amp 1 off; the track goes back to its original settings (not aligned).
+CLICK = "Guitar Rig 7"; frame_once(); CLICK = nil
+assert(copy.fx[3].on and not copy.fx[2].on and copy.fx[1].on, "amp 2 on, amp 1 off, pedal stays on")
+assert(copy.info.B_PHASE == 0 and copy.info.D_PLAY_OFFSET == 0 and copy.info.I_PLAY_OFFSET_FLAG == 1, "amp 2: original settings")
+print("ok: click switches amp")
+
+-- Key 1: back to amp 1, its alignment and level match (-6 dB) in place.
+KEY = ImGui.Key_1; frame_once(); KEY = nil
+assert(copy.fx[2].on and not copy.fx[3].on, "key 1 -> amp 1")
+assert(copy.info.B_PHASE == 1 and math.abs(copy.info.D_PLAY_OFFSET + 0.00007) < 1e-12, "amp 1 alignment back")
+local g = copy.fx[#copy.fx]
+assert(g.renamed == "Phase Align level match" and g.on and g.p[0] == -6 and g.p[1] == 150, "level match -6 dB, no ceiling")
+print("ok: key switches amp, level match applied")
+
+-- Level match off, then on.
+CLICK = "Level match"; frame_once(); CLICK = nil
+assert(not g.on, "level match off")
+CLICK = "Level match"; frame_once(); CLICK = nil
+assert(g.on and g.p[0] == -6, "level match on again")
+print("ok: level match toggles")
+
+-- A/B: original keeps the amp and the level, reverts the alignment.
+CLICK = "Hearing: corrected"; frame_once(); CLICK = nil
+assert(copy.info.B_PHASE == 0 and copy.fx[2].on and g.on, "A/B original")
+CLICK = "Hearing: ORIGINAL"; frame_once(); CLICK = nil
+assert(copy.info.B_PHASE == 1, "A/B corrected")
+print("ok: A/B")
+
+-- Amps... popup: leave container 2 out, then choose the GTune plugin as an amp.
+POPUP = true
+CLICK = "[container]  Guitar Rig 7"; frame_once(); CLICK = nil
+assert(copy.ext["P_EXT:PhaseAlign_amps"] == "-{C2}", "container 2 left out: " .. tostring(copy.ext["P_EXT:PhaseAlign_amps"]))
+POPUP = false; frame_once()
+assert(not shown("Align all amps") and not shown("Guitar Rig 7###"), "only one amp left")
+POPUP = true; CLICK = "GTune##fx"; frame_once(); CLICK = nil; POPUP = false
+frame_once()
+assert(shown("GTune###"), "plugin chosen as an amp")
+print("ok: Amps... choices")
+
+-- Reset: clean slate, level stage gone, record gone, containers stay.
+CLICK = "Reset"; frame_once(); CLICK = nil
+assert(copy.info.B_PHASE == 0 and copy.info.D_PLAY_OFFSET == 0, "reset offset/polarity")
+for _, f in ipairs(copy.fx) do assert(f.renamed ~= "Phase Align level match", "level stage removed") end
+assert((copy.ext["P_EXT:PhaseAlign_record"] or "") == "" and #copy.fx == 3, "record gone, containers stay")
+print("mock amps test: all passed")

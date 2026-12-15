@@ -132,54 +132,118 @@ function A.same_fix(a, b, srate)
   return math.abs(d) < 1e-9 and (a.phase ~= 0) == (b.phase ~= 0)
 end
 
-function A.encode_record(r)
-  local notes = {}
-  for i, n in ipairs(r.notes or {}) do notes[i] = one_line(n):gsub("|", "/") end
-  return table.concat({
-    "v=1",
-    "run=" .. one_line(r.run),
-    "master=" .. one_line(r.ref_guid),
-    "why=" .. one_line(r.why),
-    "status=" .. (r.status == "weak" and "weak" or "done"),
-    "srate=" .. num(r.srate),
-    "change=" .. num(r.change_s),
-    "match=" .. (r.match and num(r.match) or ""),
-    "range=" .. one_line(r.range),
-    "notes=" .. table.concat(notes, " | "),
-    "orig=" .. fix_text(r.orig),
-    "fixed=" .. fix_text(r.fixed),
-    "rot=" .. num(r.rot),
-    "rot_touched=" .. (r.rot_touched and 1 or 0),
-    "rot_added=" .. (r.rot_added and 1 or 0),
-    "rot_start=" .. (r.rot_start and (num(r.rot_start.v) .. "," .. (r.rot_start.on and 1 or 0)) or ""),
-  }, "\n")
+-- Loudness: how much an amp is evened out by with Level match on (dB, within +-24).
+function A.level_gain(level_db)
+  if not level_db then return nil end
+  local g = math.max(-24, math.min(24, -level_db))
+  return math.floor(g * 10 + 0.5) / 10
 end
 
--- Back to the fields of a result row, or nil when the text isn't a usable record.
-function A.decode_record(txt)
-  local kv = {}
-  for line in (txt or ""):gmatch("[^\n]+") do
-    local k, v = line:match("^([%w_]+)=(.*)$")
-    if k then kv[k] = v end
-  end
-  local orig, fixed = fix_parse(kv.orig), fix_parse(kv.fixed)
-  if kv.v ~= "1" or not (orig and fixed) or (kv.master or "") == "" then return nil end
+local function rot_start_text(rs) return rs and (num(rs.v) .. "," .. (rs.on and 1 or 0)) or "" end
+
+local function amp_lines(out, r)
+  local notes = {}
+  for i, n in ipairs(r.notes or {}) do notes[i] = (one_line(n):gsub("|", "/")) end
+  out[#out + 1] = "amp=" .. one_line(r.amp_id)
+  out[#out + 1] = "label=" .. one_line(r.amp_label)
+  out[#out + 1] = "run=" .. one_line(r.run)
+  out[#out + 1] = "why=" .. one_line(r.why)
+  out[#out + 1] = "status=" .. (r.status == "weak" and "weak" or "done")
+  out[#out + 1] = "srate=" .. num(r.srate)
+  out[#out + 1] = "change=" .. num(r.change_s)
+  out[#out + 1] = "match=" .. (r.match and num(r.match) or "")
+  out[#out + 1] = "range=" .. one_line(r.range)
+  out[#out + 1] = "notes=" .. table.concat(notes, " | ")
+  out[#out + 1] = "fixed=" .. fix_text(r.fixed)
+  out[#out + 1] = "rot=" .. num(r.rot)
+  out[#out + 1] = "rot_touched=" .. (r.rot_touched and 1 or 0)
+  out[#out + 1] = "level=" .. (r.level_db and num(r.level_db) or "")
+end
+
+-- The record saved on a copy track: what is shared by all its amps (the master, the settings from before Phase
+-- Align first touched it, the Phase Rotator as found), then one block per amp ("" = the whole track, no amps).
+--   t = { master, orig, rot_added, rot_start, amps = { result rows } }
+function A.encode_track(t)
+  local out = { "v=2", "master=" .. one_line(t.master), "orig=" .. fix_text(t.orig),
+    "rot_added=" .. (t.rot_added and 1 or 0), "rot_start=" .. rot_start_text(t.rot_start) }
+  for _, r in ipairs(t.amps) do amp_lines(out, r) end
+  return table.concat(out, "\n")
+end
+
+local function amp_from(kv)
+  local fixed = fix_parse(kv.fixed)
+  if not fixed then return nil end
   local r = {
-    run = kv.run, ref_guid = kv.master, why = kv.why,
-    status = kv.status == "weak" and "weak" or "done",
+    amp_id = kv.amp or "", amp_label = (kv.label or "") ~= "" and kv.label or nil,
+    run = kv.run, why = kv.why, status = kv.status == "weak" and "weak" or "done",
     srate = tonumber(kv.srate) or 48000, change_s = tonumber(kv.change) or 0, match = tonumber(kv.match),
-    range = (kv.range or "") ~= "" and kv.range or nil, notes = {},
-    orig = orig, fixed = fixed,
-    rot = tonumber(kv.rot) or 0, rot_touched = kv.rot_touched == "1", rot_added = kv.rot_added == "1",
+    range = (kv.range or "") ~= "" and kv.range or nil, notes = {}, fixed = fixed,
+    rot = tonumber(kv.rot) or 0, rot_touched = kv.rot_touched == "1", level_db = tonumber(kv.level),
   }
   for n in (kv.notes or ""):gmatch("[^|]+") do
     n = n:match("^%s*(.-)%s*$")
     if n ~= "" then r.notes[#r.notes + 1] = n end
   end
-  local v, on = (kv.rot_start or ""):match("^([^,]+),([01])$")
-  if v then r.rot_start = { v = tonumber(v), on = on == "1" } end
-  r.flipped = (fixed.phase ~= 0) ~= (orig.phase ~= 0)
   return r
+end
+
+-- Back to the track table, or nil when the text isn't a usable record. Also reads 0.5/0.6 records (v=1: one result
+-- for the whole track).
+function A.decode_track(txt)
+  local shared, blocks, cur = {}, {}, nil
+  for line in (txt or ""):gmatch("[^\n]+") do
+    local k, v = line:match("^([%w_]+)=(.*)$")
+    if k == "amp" then
+      cur = { amp = v }
+      blocks[#blocks + 1] = cur
+    elseif k then
+      (cur or shared)[k] = v
+    end
+  end
+  if shared.v == "1" then
+    shared.amp = ""
+    blocks = { shared }
+  elseif shared.v ~= "2" then
+    return nil
+  end
+  local orig = fix_parse(shared.orig)
+  if not orig or (shared.master or "") == "" then return nil end
+  local t = { master = shared.master, orig = orig, rot_added = shared.rot_added == "1", amps = {} }
+  local v, on = (shared.rot_start or ""):match("^([^,]+),([01])$")
+  if v then t.rot_start = { v = tonumber(v), on = on == "1" } end
+  for _, kv in ipairs(blocks) do
+    local r = amp_from(kv)
+    if r then t.amps[#t.amps + 1] = r end
+  end
+  return t
+end
+
+-- One result row per amp, each with the shared fields filled in.
+function A.track_rows(t)
+  local rows = {}
+  for _, r in ipairs(t.amps) do
+    r.ref_guid, r.orig, r.rot_added, r.rot_start = t.master, t.orig, t.rot_added, t.rot_start
+    r.flipped = (r.fixed.phase ~= 0) ~= (t.orig.phase ~= 0)
+    r.gain_db = A.level_gain(r.level_db)
+    rows[#rows + 1] = r
+  end
+  return rows
+end
+
+-- Put row r into track table t (nil = none yet). A new master starts a new table. Results for amps and for the
+-- whole track don't mix: the newer kind replaces the other.
+function A.track_put(t, r)
+  if not t or t.master ~= r.ref_guid then t = { amps = {} } end
+  t.master, t.orig, t.rot_added, t.rot_start = r.ref_guid, r.orig, r.rot_added, r.rot_start
+  local id = r.amp_id or ""
+  local amps = {}
+  for _, a in ipairs(t.amps) do
+    local same_kind = (a.amp_id == "") == (id == "")
+    if same_kind and a.amp_id ~= id then amps[#amps + 1] = a end
+  end
+  amps[#amps + 1] = r
+  t.amps = amps
+  return t
 end
 
 return A

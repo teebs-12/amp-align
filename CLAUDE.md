@@ -12,6 +12,7 @@ A REAPER ReaScript (Lua 5.4, ReaImGui 0.10 window). It aligns a copy of a track 
 | `lib/fft.lua`, `lib/xcorr.lua` | Pure Lua, unit-tested: FFT, averaged cross-correlation (lag, polarity, match, confidence) and the analytic correlation used to predict the match at any phase rotation. |
 | `lib/align.lua` | Pure Lua, unit-tested: offset maths and sign convention, verdicts, wording, the `A.plan`/`A.score` helpers. |
 | `lib/session.lua` | Everything that calls REAPER. |
+| `tests/unit_window_*.lua` | The window and the amp features run on a stand-in REAPER and ImGui (no REAPER needed). |
 | `tests/run.sh` | Offline tests. Uses `lua5.4` from PATH, or `~/.local/bin/lua5.4` (built from lua.org source; macOS has no Lua). |
 | `tools/install_local.sh` | Copies the script into this Mac's `REAPER/Scripts/PhaseAlign`. |
 | `tools/make_index.py` | Writes the ReaPack `index.xml`. |
@@ -27,18 +28,25 @@ A REAPER ReaScript (Lua 5.4, ReaImGui 0.10 window). It aligns a copy of a track 
 - The temporary stem tracks and files are deleted afterwards, but never a file another item still uses.
 - Selection, mutes, solos, the time selection, the cursor and the view are restored after rendering.
 - Phase Rotator direction is checked once with a render and stored in ExtState `PhaseAlign/rot_sign` (+1 or −1).
-- Each aligned copy track keeps a record in `P_EXT:PhaseAlign_record` (key=value lines, `A.encode_record` /
-  `A.decode_record`; `master=` is the master's track GUID). It is written inside the same undo block as the change it
-  describes, so REAPER's undo / redo puts the matching record back. The window fingerprints all records
-  (`S.records_sig`) twice a second and reloads its rows when they change; measuring data (`r.an` etc.) lives only in
-  memory and is carried over when the record's `run=` id is unchanged.
+- Each aligned copy track keeps a record in `P_EXT:PhaseAlign_record` (v=2: shared `master=`, `orig=`, `rot_added=`,
+  `rot_start=`, then one `amp=<container FX GUID>` block per amp, `amp=` empty = whole track; `A.encode_track` /
+  `A.decode_track` / `A.track_put` / `A.track_rows`, and v=1 records from 0.5/0.6 still read). It is written inside the
+  same undo block as the change, so REAPER's undo / redo puts the matching record back. The window reloads all rows
+  from the records after each of its own changes and when `S.records_sig` changes; measuring data (`r.an` etc.) lives
+  only in memory and is carried over when the amp's `run=` id is unchanged.
+- Amps: top-level containers on the copy are amp choices; `P_EXT:PhaseAlign_amps` holds exceptions (`+{guid}`: a
+  plugin chosen, `-{guid}`: a container left out). Switching = enable one, bypass the others, `S.hear` the amp's row.
+  Level match = stock `JS:utility/volume` renamed "Phase Align level match" (its Max Volume set to 150 so it doesn't
+  clip at 0 dB); an amp's level is measured with it off and with the copy's fader divided out.
+- Every amp in a run starts from the track's "before Phase Align" settings (`prepare_amp`, `bases` in `S.run`).
 - Sign convention: a positive lag means the copy is late, so new offset = old offset − lag / srate.
 
 ## Checks before handing over a change
 1. `tests/run.sh` must pass.
 2. Check that every `reaper.*` and `ImGui.*` name exists:
    - REAPER: in `strings` of `/Applications/REAPER.app/Contents/MacOS/REAPER`;
-   - ImGui: in `Scripts/ReaTeam Extensions/API/ReaImGui_Demo.lua`.
+   - ImGui: in `Scripts/ReaTeam Extensions/API/ReaImGui_Demo.lua`, or as `-API_ImGui_<name>` in `strings` of
+     `UserPlugins/reaper_imgui-arm64.dylib` (the demo doesn't use every name).
 3. `tools/install_local.sh`, then the user closes and reopens the window. The running window keeps the old code.
 4. The script is registered in the user's action list as "Custom: PhaseAlign.lua".
 

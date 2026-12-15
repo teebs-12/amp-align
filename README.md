@@ -37,6 +37,27 @@ The live readout is calculated from the renders Phase Align already made, so dra
 The first time you ever use the slider, Phase Align renders once to check which way the Phase Rotator turns,
 and remembers the answer.
 
+## Comparing amps on the copy
+
+Put several amps on the copy track and compare them, each lined up with the master:
+
+1. In the copy's FX chain, put each amp, with its own pedals or cab if it has any, in its **own container**
+   (select its plugins, right-click, and move them to a container). Plugins outside containers, such as
+   pedals in front, stay on for every amp.
+2. Open Phase Align from the master. The copy shows one button per amp, named after the plugins in the container
+   (or the container's own name, if you renamed it). The lit one is playing.
+3. Click **Align all amps**. Each amp is rendered and measured in turn: a few seconds each.
+4. Press play. Click an amp, or press **1–9 / 0** with the window focused, to switch while it plays. Each amp's
+   own timing, polarity and phase rotation are put in place as you switch.
+
+Each amp shows its offset, polarity, match % and how loud it is compared with the master. **Level match** (lit
+blue when on) evens the amps out so that every amp plays as loud as the master, and the louder amp doesn't win the
+comparison. It uses REAPER's stock Volume Adjustment plugin, added at the end of the chain as "Phase Align level
+match". The copy's fader still sets the blend.
+
+**Amps…** chooses which containers count as amps. You can also choose single plugins outside containers.
+**Align** measures only the amp that is on.
+
 **Saved with the project.** Each aligned track keeps its result, including its settings from before it was first
 aligned, in the project. When you open Phase Align from the same master later, even after reopening the project,
 the earlier results are shown again and A/B still works. The live match readout and **Best** come back after

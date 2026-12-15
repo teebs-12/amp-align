@@ -1,27 +1,27 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.6.1
+-- @version 0.7.0
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
---   Reset button (next to Align, for the track in the menu): a clean slate to start again after changing amps,
---   plugins or pedals. Playback offset off, polarity normal, REAPER's Phase Rotator removed, saved result
---   forgotten. Works on any track, also one aligned by an older version. Undo brings it back.
---   Undo now says that it goes back one step only.
+--   Compare amps on the copy track. Put each amp (with its own pedals or cab, if it has any) in its own container
+--   in the copy's FX chain; Phase Align lists them, named after the plugins in them.
+--   - One lit button per amp: click it, or press 1-9 / 0, to switch amps while playing. Each amp has its own
+--     alignment (timing, polarity, phase rotation), put in place when you switch.
+--   - Align (the amp that is on) and Align all amps; each amp shows its match and how loud it is.
+--   - Level match: evens out the amps' loudness (REAPER's Volume Adjustment, at the end of the chain), so the
+--     louder amp doesn't win the comparison. The copy's fader still sets the blend.
+--   - Amps... chooses which containers, or single plugins, count as amps.
 --
---   0.5.0: results are saved in the project, on each aligned track.
---   Results are saved in the project, on each aligned track.
---   - Reopening Phase Align from the master shows its earlier results again, and A/B still compares with how
---     the track was before it was first aligned (also after closing and reopening the project).
---   - Follows REAPER's undo / redo: the window reads the tracks again when they change outside it.
---   - Says so when a track's offset or polarity was changed by hand since it was aligned.
---   - A failed Re-align keeps the earlier result.
+--   0.6.1: Reset gives a clean slate (offset off, polarity normal, Phase Rotator removed, result forgotten).
+--   0.5.0: results are saved in the project, on each aligned track, and REAPER's undo / redo is followed.
 -- @about
 --   Duplicate a track and put a different amp or plugin on the copy. Select the original (the master) and run
 --   Phase Align, then pick the track to line up to it (the one under the master is offered first). It renders
 --   both tracks with their FX in the background, works out how far the copy is early or late and whether its
 --   polarity is flipped, and fixes that with the copy's track playback offset and polarity button. A phase
 --   rotation slider shows the match live while you drag. Then press play and listen; the A/B button compares
---   with how it was. Requires REAPER 6.20+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions).
+--   with how it was. To compare amps, put each one in its own container on the copy: every amp gets its own
+--   alignment, a lit button to switch to it, and optional level matching. Requires REAPER 6.20+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions).
 -- @provides
 --   [nomain] lib/*.lua
 
@@ -54,69 +54,133 @@ local A = require("align")
 local S = require("session")
 
 local OK_COL, WARN_COL, ERR_COL, DIM_COL = 0x7FD17FFF, 0xE8B04BFF, 0xE06C6CFF, 0x9A9A9AFF
+local AMP_ON, AMP_ON_HOV = 0x2F7D3AFF, 0x3A9447FF     -- green: the amp that is playing
+local LEVEL_ON, LEVEL_ON_HOV = 0x2E5E9EFF, 0x3A70B5FF -- blue: level match on
+local AMP_KEYS = { ImGui.Key_1, ImGui.Key_2, ImGui.Key_3, ImGui.Key_4, ImGui.Key_5, ImGui.Key_6, ImGui.Key_7,
+  ImGui.Key_8, ImGui.Key_9, ImGui.Key_0 }
 
 local ctx = ImGui.CreateContext(SCRIPT_NAME)
 local st = {
-  results = {},      -- one per aligned clone
+  results = {},      -- one row per aligned amp (amp_id "" = the whole track, when it has no amps)
   status = "",
   status_col = DIM_COL,
-  pending = nil,     -- jobs waiting to run (run one frame later, so the window can say so first)
+  pending = nil,     -- { jobs, finish } waiting to run (one frame later, so the window can say so first)
   wait = 0,
   hearing = "fixed", -- or "orig" (A/B)
-  undo_stack = {},   -- this window's own undo points, oldest first: { name = "...", kind = "run" | "rot" }
+  undo_stack = {},   -- this window's own undo points, oldest first: { name = "...", kind = "..." }
   sig = nil,         -- fingerprint of the records saved on the tracks (see watch_records)
   next_watch = 0,
+  level = reaper.GetExtState("PhaseAlign", "level_match") ~= "0",
+  amp_cache = {},    -- track GUID -> { t, list }
 }
-
--- After each of the window's own changes: note the undo point, and that the saved records are now ours.
-local function pushed(name, kind)
-  if name and reaper.Undo_CanUndo2(0) == name then st.undo_stack[#st.undo_stack + 1] = { name = name, kind = kind } end
-  st.sig = S.records_sig()
-end
 
 local function set_status(s, col)
   st.status, st.status_col = s, col or DIM_COL
 end
 
 local function valid(tr) return tr and reaper.ValidatePtr(tr, "MediaTrack*") end
+local function guid(tr) return reaper.GetTrackGUID(tr) end
+
+-- The amp choices on a track (read again at most every 0.3 s, and after the window's own changes).
+local function amps_of(tr)
+  local g = guid(tr)
+  local c = st.amp_cache[g]
+  local now = reaper.time_precise()
+  if not c or now - c.t > 0.3 then
+    c = { t = now, list = S.amps(tr) }
+    st.amp_cache[g] = c
+  end
+  return c.list
+end
+
+local function forget_amps() st.amp_cache = {} end
+
+local function row_for(g, amp_id)
+  for _, r in ipairs(st.results) do
+    if r.clone_guid == g and (r.amp_id or "") == (amp_id or "") then return r end
+  end
+end
+
+-- Any saved result on the track: they all share its "before Phase Align" settings.
+local function base_for(g)
+  for _, r in ipairs(st.results) do
+    if r.clone_guid == g and r.orig and r.fixed then return r end
+  end
+end
+
+-- The row for what the track plays now: its amp that is on (or the whole track, without amps).
+local function current_row(tr)
+  local amps = amps_of(tr)
+  if #amps == 0 then return row_for(guid(tr), ""), nil, amps end
+  local active = S.active_amp(amps)
+  return active and row_for(guid(tr), active.id), active, amps
+end
+
+-- Tracks shown in the window: those with results, plus the track in the menu when it has amps.
+local function shown_tracks()
+  local out = {}
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    local g = guid(tr)
+    local has = false
+    for _, r in ipairs(st.results) do
+      if r.clone_guid == g then has = true break end
+    end
+    if has or (tr == st.target and tr ~= st.master and #amps_of(tr) > 0) then
+      out[#out + 1] = tr
+    end
+  end
+  return out
+end
 
 -- Measuring data kept in memory only: carried over when a row is read again from its record, if the record still
 -- comes from the same run.
 local CARRY = { "an", "ref_audio", "t0", "t1", "off_an", "change_an", "rot0", "measure", "first", "rot_error",
-  "curve", "curve_key" }
+  "curve", "curve_key", "last_error" }
 
--- Rebuild the rows from the records saved on the tracks (on launch, after undo / redo).
+-- Rebuild the rows from the records saved on the tracks (on launch, after each change, after undo / redo).
 local function load_rows()
   local old = {}
-  for _, r in ipairs(st.results) do old[r.clone_guid] = r end
+  for _, r in ipairs(st.results) do old[r.clone_guid .. "|" .. (r.amp_id or "")] = r end
   local rows = valid(st.master) and S.load_records(st.master) or {}
   local in_rows = {}
   for _, r in ipairs(rows) do
-    in_rows[r.clone_guid] = true
-    local o = old[r.clone_guid]
-    if o and o.an and o.run == r.run then
+    local key = r.clone_guid .. "|" .. (r.amp_id or "")
+    in_rows[key] = true
+    local o = old[key]
+    if o and o.run == r.run then
       for _, k in ipairs(CARRY) do r[k] = o[k] end
-      r.loaded = nil
+      if r.an then r.loaded = nil end
       S.sync(r)
     end
   end
   -- Rows whose alignment failed this time (nothing saved for them) stay until the window closes.
+  local mg = valid(st.master) and guid(st.master)
   for _, o in ipairs(st.results) do
-    if o.status ~= "done" and o.status ~= "weak" and not in_rows[o.clone_guid] and o.ref_guid ==
-        (valid(st.master) and reaper.GetTrackGUID(st.master)) then
+    if o.status ~= "done" and o.status ~= "weak" and not in_rows[o.clone_guid .. "|" .. (o.amp_id or "")]
+        and o.ref_guid == mg then
       rows[#rows + 1] = o
     end
   end
   st.results = rows
   st.sig = S.records_sig()
-  local any_fixed, any = false, false
-  for _, r in ipairs(rows) do
-    if r.orig and r.fixed then
+  forget_amps()
+  -- A/B shows "original" when every track shown plays its original settings.
+  local any, any_fixed = false, false
+  for _, tr in ipairs(shown_tracks()) do
+    local r = current_row(tr)
+    if r and r.fixed then
       any = true
-      if not r.hearing_orig then any_fixed = true end
+      if S.state_of(r) ~= "orig" then any_fixed = true end
     end
   end
   st.hearing = (any and not any_fixed) and "orig" or "fixed"
+end
+
+-- After each of the window's own changes: note the undo point and read the records again.
+local function pushed(name, kind)
+  if name and reaper.Undo_CanUndo2(0) == name then st.undo_stack[#st.undo_stack + 1] = { name = name, kind = kind } end
+  load_rows()
 end
 
 -- REAPER's undo / redo (or anything else) changed a saved record: show the tracks as they are now.
@@ -130,9 +194,11 @@ local function watch_records()
   end
 end
 
-local function queue(jobs)
-  st.pending, st.wait = jobs, 2
-  set_status("Rendering and measuring… (REAPER may show a render window)", WARN_COL)
+local function queue(jobs, finish)
+  st.pending, st.wait = { jobs = jobs, finish = finish }, 2
+  set_status(#jobs > 1 and string.format("Rendering and measuring %d amps / tracks… this takes a little while " ..
+    "(REAPER may show render windows)", #jobs) or "Rendering and measuring… (REAPER may show a render window)",
+    WARN_COL)
 end
 
 -- The track directly under the master (or, for the last track, the one above it).
@@ -148,7 +214,7 @@ local function refresh_candidates()
   local same = S.same_audio_set(st.master)
   local below = track_below(st.master)
   local function add(tr)
-    local tag = same[reaper.GetTrackGUID(tr)] and "   (same audio)" or ""
+    local tag = same[guid(tr)] and "   (same audio)" or ""
     st.cands[#st.cands + 1] = { tr = tr, label = S.track_label(tr) .. tag }
   end
   if below then add(below) end
@@ -170,9 +236,10 @@ local function pick_master()
   refresh_candidates()
   st.results, st.undo_stack = {}, {}
   load_rows()
-  if #st.results > 0 then
+  local n = #st.results
+  if n > 0 then
     set_status(string.format("Showing %s saved in this project. Re-align to measure again.",
-      #st.results == 1 and "the earlier result" or (#st.results .. " earlier results")), DIM_COL)
+      n == 1 and "the earlier result" or (n .. " earlier results")), DIM_COL)
   elseif st.target then
     set_status("Pick the track to line up from the menu, or click Align for the one shown.", DIM_COL)
   else
@@ -180,61 +247,149 @@ local function pick_master()
   end
 end
 
-local function row_for(tr)
-  local g = reaper.GetTrackGUID(tr)
-  for _, r in ipairs(st.results) do
-    if r.clone_guid == g then return r end
-  end
-end
-
-local function set_hearing(which)
-  for _, r in ipairs(st.results) do S.hear(r, which) end
-  st.hearing = which
+local function redraw()
   reaper.TrackList_AdjustWindows(false)
   reaper.UpdateArrange()
 end
 
-local function align_target()
-  if valid(st.master) and valid(st.target) and st.target ~= st.master then
-    if st.hearing ~= "fixed" then set_hearing("fixed") end
-    queue({ { clone = st.target, ref = st.master, why = "chosen by you", prev = row_for(st.target) } })
+local function set_hearing(which)
+  for _, tr in ipairs(shown_tracks()) do
+    local r = current_row(tr)
+    if r then S.hear(r, which, st.level) end
+  end
+  st.hearing = which
+  redraw()
+end
+
+-- What an amp with no result yet plays: the track as it was before Phase Align.
+local function unaligned(g, amp_id, base)
+  return { clone_guid = g, amp_id = amp_id, orig = base.orig, rot_added = base.rot_added, rot_start = base.rot_start }
+end
+
+-- Switch the track to one amp and put that amp's alignment (and level) in place. No undo point, like A/B.
+local function choose_amp(tr, amp)
+  S.select_amp(tr, amp.id)
+  local g = guid(tr)
+  local r, base = row_for(g, amp.id), base_for(g)
+  if r and r.fixed then
+    S.hear(r, st.hearing, st.level)
+    set_status("Playing " .. amp.label .. ".", OK_COL)
+  else
+    if base then S.hear(unaligned(g, amp.id, base), "orig", false) end
+    set_status("Playing " .. amp.label .. ": not aligned yet. Click Align.", WARN_COL)
+  end
+  forget_amps()
+  redraw()
+end
+
+-- Runs inside the alignment's undo point: switch each track to the amp it should end on, with its alignment.
+local function finisher(targets)
+  return function(results)
+    for _, t in ipairs(targets) do
+      if valid(t.tr) and t.amp_id ~= "" then
+        local g = guid(t.tr)
+        local r, base
+        for _, x in ipairs(results) do
+          if x.clone_guid == g and (x.status == "done" or x.status == "weak") then
+            base = base or x
+            if x.amp_id == t.amp_id then r = x end
+          end
+        end
+        local old = row_for(g, t.amp_id)
+        r = r or (old and old.fixed and old) or nil
+        base = base or base_for(g)
+        S.select_amp(t.tr, t.amp_id)
+        if r then
+          S.hear(r, "fixed", st.level)
+        elseif base then
+          S.hear(unaligned(g, t.amp_id, base), "orig", false)
+        end
+      end
+    end
   end
 end
 
+local function job_for(tr, amp, why)
+  local g = guid(tr)
+  local id = amp and amp.id or ""
+  return { clone = tr, ref = st.master, why = why, amp_id = id, amp_label = amp and amp.label,
+    prev = row_for(g, id), base = base_for(g) }
+end
+
+-- Align the track in the menu: the amp that is on (the first amp, if none is), or the whole track.
+local function align_target()
+  if not (valid(st.master) and valid(st.target) and st.target ~= st.master) then return end
+  if st.hearing ~= "fixed" then set_hearing("fixed") end
+  local amps = amps_of(st.target)
+  if #amps == 0 then
+    queue({ job_for(st.target, nil, "chosen by you") })
+    return
+  end
+  local amp = S.active_amp(amps) or amps[1]
+  queue({ job_for(st.target, amp, "chosen by you") }, finisher({ { tr = st.target, amp_id = amp.id } }))
+end
+
+-- Align every amp of the track in the menu, then go back to the amp that was on.
+local function align_all()
+  if not (valid(st.master) and valid(st.target)) then return end
+  if st.hearing ~= "fixed" then set_hearing("fixed") end
+  local amps = amps_of(st.target)
+  if #amps == 0 then return end
+  local back = S.active_amp(amps) or amps[1]
+  local jobs = {}
+  for _, a in ipairs(amps) do jobs[#jobs + 1] = job_for(st.target, a, "chosen by you") end
+  queue(jobs, finisher({ { tr = st.target, amp_id = back.id } }))
+end
+
+local function realign()
+  local jobs, targets = {}, {}
+  for _, tr in ipairs(shown_tracks()) do
+    local r, active, amps = current_row(tr)
+    local f = r and S.track_by_guid(r.ref_guid) or st.master
+    if valid(f) and (#amps == 0 and r or active) then
+      local j = job_for(tr, active, r and r.why or "chosen by you")
+      j.ref = f
+      jobs[#jobs + 1] = j
+      if active then targets[#targets + 1] = { tr = tr, amp_id = active.id } end
+    end
+  end
+  if st.hearing ~= "fixed" then set_hearing("fixed") end
+  if #jobs > 0 then queue(jobs, finisher(targets)) end
+end
+
 local function run_pending()
-  local jobs = st.pending
+  local p = st.pending
   st.pending = nil
-  local good, results, undo_name = pcall(S.run, jobs)
+  local good, results, undo_name = pcall(S.run, p.jobs, p.finish)
   if not good then
     set_status("Error: " .. tostring(results), ERR_COL)
     reaper.ShowConsoleMsg("Phase Align error: " .. tostring(results) .. "\n")
+    load_rows()
     return
   end
-  -- Re-aligning a clone replaces its earlier row; other rows stay. If it failed this time, the earlier result
-  -- (still saved on the track) stays, with what went wrong.
+  -- New results replace the earlier row of the same amp. If it failed this time, the earlier result (still saved
+  -- on the track) stays, with what went wrong.
   for _, r in ipairs(results) do
     local good_now = r.status == "done" or r.status == "weak"
-    local placed = false
-    for i, old in ipairs(st.results) do
-      if old.clone_guid == r.clone_guid then
-        if good_now or not (old.status == "done" or old.status == "weak") then
-          st.results[i] = r
-        else
-          old.last_error = r.message or r.status
-        end
-        placed = true
+    local old = row_for(r.clone_guid, r.amp_id)
+    if old and not good_now and (old.status == "done" or old.status == "weak") then
+      old.last_error = r.message or r.status
+    elseif old then
+      for i, x in ipairs(st.results) do
+        if x == old then st.results[i] = r end
       end
+    else
+      st.results[#st.results + 1] = r
     end
-    if not placed then st.results[#st.results + 1] = r end
   end
   pushed(undo_name, "run")
   st.hearing = "fixed"
-  local any_bad = false
+  local bad = 0
   for _, r in ipairs(results) do
-    if r.status ~= "done" and r.status ~= "weak" then any_bad = true end
+    if r.status ~= "done" and r.status ~= "weak" then bad = bad + 1 end
   end
-  if any_bad then
-    set_status("Finished, but not every track could be aligned: see below.", WARN_COL)
+  if bad > 0 then
+    set_status("Finished, but not everything could be aligned: see below.", WARN_COL)
   else
     set_status("Done. Press play and listen.", OK_COL)
   end
@@ -264,12 +419,24 @@ local function reset()
     return
   end
   pushed(name, "reset")
-  local g = reaper.GetTrackGUID(st.target)
-  for i = #st.results, 1, -1 do
-    if st.results[i].clone_guid == g then table.remove(st.results, i) end
+  set_status("Reset " .. label .. ": offset off, polarity normal, Phase Rotator and level match removed. " ..
+    "Click Align to start again.", OK_COL)
+end
+
+local function toggle_level()
+  st.level = not st.level
+  reaper.SetExtState("PhaseAlign", "level_match", st.level and "1" or "0", true)
+  reaper.Undo_BeginBlock2(0)
+  for _, tr in ipairs(shown_tracks()) do
+    local r, active = current_row(tr)
+    if r and active then S.hear(r, st.hearing, st.level) end
   end
-  set_status("Reset " .. label .. ": offset off, polarity normal, Phase Rotator removed. Click Align to start again.",
-    OK_COL)
+  local name = "Phase Align: level match " .. (st.level and "on" or "off")
+  reaper.Undo_EndBlock2(0, name, -1)
+  pushed(name, "level")
+  redraw()
+  set_status(st.level and "Level match on: every amp plays as loud as the master (the fader still sets the blend)."
+    or "Level match off: each amp plays at its own level.", OK_COL)
 end
 
 local function pct(v) return string.format("%d %%", math.floor(v * 100 + 0.5)) end
@@ -361,12 +528,29 @@ local function rotation_row(r)
   end
 end
 
-local function result_row(i, r)
-  ImGui.PushID(ctx, i)
-  ImGui.Text(ctx, r.clone_label)
-  ImGui.SameLine(ctx)
-  ImGui.TextColored(ctx, DIM_COL, "lined up to master " .. r.ref_label)
+local function lit_button(label, on, col, hov, w)
+  if w then ImGui.PushStyleVar(ctx, ImGui.StyleVar_ButtonTextAlign, 0, 0.5) end -- long names: read from the left
+  if on then
+    ImGui.PushStyleColor(ctx, ImGui.Col_Button, col)
+    ImGui.PushStyleColor(ctx, ImGui.Col_ButtonHovered, hov)
+    ImGui.PushStyleColor(ctx, ImGui.Col_ButtonActive, hov)
+  end
+  local clicked = ImGui.Button(ctx, label, w or 0, 0)
+  if on then ImGui.PopStyleColor(ctx, 3) end
+  if w then ImGui.PopStyleVar(ctx) end
+  return clicked
+end
 
+local function level_text(r)
+  if not r.level_db then return "" end
+  return string.format("%+.1f dB", r.level_db)
+end
+
+local LEVEL_TIP = "How loud this amp is compared with the master (before the copy's fader).\n" ..
+  "With Level match on, it is evened out so every amp plays as loud as the master; the fader still sets the blend."
+
+-- The details of one result: what was done, notes, rotation, range.
+local function details(r)
   if r.status == "done" or r.status == "weak" then
     local line = A.describe(r.change_s, r.flipped, r.srate)
     line = line:sub(1, 1):upper() .. line:sub(2)
@@ -379,12 +563,101 @@ local function result_row(i, r)
     ImGui.TextColored(ctx, ERR_COL, "  Not changed: " .. (r.message or r.status))
   end
   for _, n in ipairs(r.notes or {}) do ImGui.TextColored(ctx, WARN_COL, "  Note: " .. n) end
-  if r.drifted then
-    ImGui.TextColored(ctx, WARN_COL, "  Its offset or polarity was changed by hand since. Re-align to check it.")
+  if r.fixed and S.state_of(r) == "other" then
+    ImGui.TextColored(ctx, WARN_COL, "  The track's offset or polarity doesn't match this result (changed by hand, or " ..
+      "the amp was switched in REAPER).")
+    ImGui.TextColored(ctx, WARN_COL, "  Click the amp (or A/B) to put it back, or Re-align.")
   end
   if r.last_error then ImGui.TextColored(ctx, ERR_COL, "  Re-align failed: " .. r.last_error) end
   if r.status == "done" or r.status == "weak" then rotation_row(r) end
   if r.range then ImGui.TextColored(ctx, DIM_COL, "  Analysed " .. r.range) end
+end
+
+local function amps_popup(tr)
+  if not ImGui.BeginPopup(ctx, "amps") then return end
+  ImGui.TextColored(ctx, DIM_COL, "Which plugins are amp choices on " .. S.track_label(tr) .. "?")
+  ImGui.TextColored(ctx, DIM_COL, "Click to choose or leave out. Only one amp plays at a time; the rest of the chain " ..
+    "(pedals in front, a shared cab) stays on.")
+  ImGui.TextColored(ctx, DIM_COL, "Tip: put each amp, with its own pedals or cab, in its own container (select its " ..
+    "plugins in the FX chain,\nright-click, and move them to a container). Containers are amp choices by themselves.")
+  ImGui.Separator(ctx)
+  local chain = S.chain(tr)
+  if #chain == 0 then ImGui.TextColored(ctx, WARN_COL, "This track has no plugins.") end
+  for i, e in ipairs(chain) do
+    local tag = e.container and "[container]  " or ""
+    if ImGui.Selectable(ctx, tag .. e.label .. "##fx" .. i, e.chosen, ImGui.SelectableFlags_NoAutoClosePopups) then
+      pushed(S.set_choice(tr, e, not e.chosen), "choice")
+      forget_amps()
+    end
+    if ImGui.IsItemHovered(ctx) and e.full ~= e.label then ImGui.SetTooltip(ctx, e.full) end
+  end
+  ImGui.EndPopup(ctx)
+end
+
+-- One copy track: its amps (lit buttons) and the result of the amp that plays, or its single result.
+local function track_block(tr, keys_here)
+  local g = guid(tr)
+  ImGui.PushID(ctx, g)
+  local any = base_for(g)
+  ImGui.AlignTextToFramePadding(ctx)
+  ImGui.Text(ctx, S.track_label(tr))
+  ImGui.SameLine(ctx)
+  ImGui.TextColored(ctx, DIM_COL, any and ("lined up to master " .. any.ref_label) or "not aligned yet")
+  ImGui.SameLine(ctx)
+  if ImGui.SmallButton(ctx, "Amps…") then ImGui.OpenPopup(ctx, "amps") end
+  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Choose which containers or plugins are amps to compare") end
+  amps_popup(tr)
+
+  local amps = amps_of(tr)
+  if #amps == 0 then
+    local r = row_for(g, "")
+    if r then details(r) end
+    ImGui.TextColored(ctx, DIM_COL, "  To compare amps on this track, put each in its own container (see Amps…).")
+    ImGui.PopID(ctx)
+    return
+  end
+
+  ImGui.SameLine(ctx)
+  if lit_button("Level match", st.level, LEVEL_ON, LEVEL_ON_HOV) then toggle_level() end
+  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, LEVEL_TIP) end
+  local active, n_on = S.active_amp(amps)
+  if n_on > 1 then ImGui.TextColored(ctx, WARN_COL, "  More than one amp is on: click one to hear it alone.") end
+  if n_on == 0 then ImGui.TextColored(ctx, WARN_COL, "  No amp is on: click one.") end
+
+  for k, a in ipairs(amps) do
+    local key = k <= 10 and tostring(k % 10) or " "
+    if lit_button(string.format("%s   %s###amp%d", key, a.label, k), a.on, AMP_ON, AMP_ON_HOV, 300) then
+      choose_amp(tr, a)
+    end
+    if ImGui.IsItemHovered(ctx) then
+      ImGui.SetTooltip(ctx, a.full .. (k <= 10 and ("\n\nKey " .. key .. " switches to it") or ""))
+    end
+    if keys_here and k <= 10 and ImGui.IsKeyPressed(ctx, AMP_KEYS[k], false) then choose_amp(tr, a) end
+    ImGui.SameLine(ctx)
+    local r = row_for(g, a.id)
+    if r and (r.status == "done" or r.status == "weak") then
+      local text = A.fmt_ms(r.change_s) .. (r.flipped and ", polarity flipped" or "")
+      if r.rot_touched and math.abs(r.rot) >= 0.5 then text = text .. string.format(", rotation %d°", math.floor(r.rot + 0.5)) end
+      if r.match then text = text .. "   match " .. pct(r.match) end
+      ImGui.TextColored(ctx, r.status == "weak" and WARN_COL or OK_COL, text)
+      if r.level_db then
+        ImGui.SameLine(ctx)
+        ImGui.TextColored(ctx, DIM_COL, "   " .. level_text(r))
+        if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, LEVEL_TIP) end
+      end
+    elseif r then
+      ImGui.TextColored(ctx, ERR_COL, "not aligned: " .. (r.message or r.status))
+    else
+      ImGui.TextColored(ctx, DIM_COL, "not aligned yet")
+    end
+  end
+
+  local r = active and row_for(g, active.id)
+  if r then
+    ImGui.Spacing(ctx)
+    ImGui.TextColored(ctx, DIM_COL, "  " .. active.label .. ":")
+    details(r)
+  end
   ImGui.PopID(ctx)
 end
 
@@ -392,6 +665,8 @@ local function frame()
   ImGui.SetNextWindowSize(ctx, 560, 0, ImGui.Cond_FirstUseEver)
   local visible, open = ImGui.Begin(ctx, SCRIPT_NAME, true, ImGui.WindowFlags_AlwaysAutoResize)
   if visible then
+    local keys_ok = st.pending == nil and ImGui.IsWindowFocused(ctx, ImGui.FocusedFlags_RootAndChildWindows)
+      and not ImGui.IsAnyItemActive(ctx)
     ImGui.BeginDisabled(ctx, st.pending ~= nil)
     ImGui.AlignTextToFramePadding(ctx)
     if valid(st.master) then
@@ -416,16 +691,28 @@ local function frame()
       end
       ImGui.EndCombo(ctx)
     end
+    local target_amps = (valid(st.target) and st.target ~= st.master) and amps_of(st.target) or {}
     ImGui.SameLine(ctx)
     ImGui.BeginDisabled(ctx, not (valid(st.master) and st.target))
     if ImGui.Button(ctx, "Align") then align_target() end
+    if ImGui.IsItemHovered(ctx, ImGui.HoveredFlags_AllowWhenDisabled) then
+      ImGui.SetTooltip(ctx, #target_amps > 0 and "Align the amp that is on" or "Align the track in the menu")
+    end
+    if #target_amps > 1 then
+      ImGui.SameLine(ctx)
+      if ImGui.Button(ctx, "Align all amps") then align_all() end
+      if ImGui.IsItemHovered(ctx) then
+        ImGui.SetTooltip(ctx, string.format("Align each of the %d amps in turn (a few seconds each), then go back " ..
+          "to the one that is on", #target_amps))
+      end
+    end
     ImGui.SameLine(ctx)
     if ImGui.Button(ctx, "Reset") then reset() end
     ImGui.EndDisabled(ctx)
     if ImGui.IsItemHovered(ctx, ImGui.HoveredFlags_AllowWhenDisabled) then
       ImGui.SetTooltip(ctx, "Clean slate for " .. (st.target and S.track_label(st.target) or "the track in the menu") ..
-        ":\nplayback offset off, polarity normal, REAPER's Phase Rotator removed, saved result forgotten.\n" ..
-        "Use it to start again after changing amps, plugins or pedals. Undo brings it back.")
+        ":\nplayback offset off, polarity normal, REAPER's Phase Rotator and the level match removed,\n" ..
+        "saved results forgotten (for every amp). Your amps and their containers stay. Undo brings it back.")
     end
     ImGui.SameLine(ctx)
     if ImGui.Button(ctx, "Use selected track") then pick_master() end
@@ -433,38 +720,39 @@ local function frame()
     ImGui.EndDisabled(ctx)
     ImGui.TextColored(ctx, st.status_col, st.status)
 
-    if #st.results > 0 then
-      ImGui.Separator(ctx)
-      for i, r in ipairs(st.results) do
-        if i > 1 then ImGui.Spacing(ctx) end
-        result_row(i, r)
+    local tracks = shown_tracks()
+    if #tracks > 0 then
+      -- Number keys switch the amps of the track in the menu (or of the first track shown with amps).
+      local key_track
+      for _, tr in ipairs(tracks) do
+        if #amps_of(tr) > 0 and (not key_track or tr == st.target) then key_track = tr end
       end
       ImGui.Separator(ctx)
       ImGui.BeginDisabled(ctx, st.pending ~= nil)
-      local label = st.hearing == "fixed" and "Hearing: corrected  (click for original)###ab"
-        or "Hearing: ORIGINAL  (click for corrected)###ab"
-      if ImGui.Button(ctx, label) then set_hearing(st.hearing == "fixed" and "orig" or "fixed") end
-      ImGui.SameLine(ctx)
-      if ImGui.Button(ctx, "Re-align") then
-        local jobs = {}
-        for _, r in ipairs(st.results) do
-          local c, f = S.track_by_guid(r.clone_guid), S.track_by_guid(r.ref_guid)
-          if c and f then jobs[#jobs + 1] = { clone = c, ref = f, why = r.why, prev = r } end
-        end
-        if st.hearing ~= "fixed" then set_hearing("fixed") end
-        if #jobs > 0 then queue(jobs) end
+      for i, tr in ipairs(tracks) do
+        if i > 1 then ImGui.Spacing(ctx) end
+        track_block(tr, keys_ok and tr == key_track)
       end
-      if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Measure again, e.g. after changing the tone") end
-
-      ImGui.SameLine(ctx)
-      if ImGui.Button(ctx, "Undo") then undo() end
-      if ImGui.IsItemHovered(ctx) then
-        ImGui.SetTooltip(ctx, "Undo Phase Align's last change (one step). For a clean slate, use Reset.")
-      end
-      ImGui.SameLine(ctx)
-      if ImGui.Button(ctx, "Close") then open = false end
       ImGui.EndDisabled(ctx)
-      ImGui.TextColored(ctx, DIM_COL, "Whatever you hear when you close the window is what stays.")
+      if #st.results > 0 then
+        ImGui.Separator(ctx)
+        ImGui.BeginDisabled(ctx, st.pending ~= nil)
+        local label = st.hearing == "fixed" and "Hearing: corrected  (click for original)###ab"
+          or "Hearing: ORIGINAL  (click for corrected)###ab"
+        if ImGui.Button(ctx, label) then set_hearing(st.hearing == "fixed" and "orig" or "fixed") end
+        ImGui.SameLine(ctx)
+        if ImGui.Button(ctx, "Re-align") then realign() end
+        if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Measure again (the amp that is on), e.g. after changing the tone") end
+        ImGui.SameLine(ctx)
+        if ImGui.Button(ctx, "Undo") then undo() end
+        if ImGui.IsItemHovered(ctx) then
+          ImGui.SetTooltip(ctx, "Undo Phase Align's last change (one step). For a clean slate, use Reset.")
+        end
+        ImGui.SameLine(ctx)
+        if ImGui.Button(ctx, "Close") then open = false end
+        ImGui.EndDisabled(ctx)
+        ImGui.TextColored(ctx, DIM_COL, "Whatever you hear when you close the window is what stays.")
+      end
     end
     ImGui.End(ctx)
   end

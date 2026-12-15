@@ -80,16 +80,23 @@ end
 
 -- The record saved on the copy track survives a round trip.
 do
+  local orig = { offset = 0, flag = 1, phase = 0 }
   local r = {
-    run = "abc-123", ref_guid = "{MASTER-GUID}", why = "chosen by you", status = "weak", srate = 44100,
+    amp_id = "{AMP-1}", amp_label = "Ampknob - Trivium Rhythm", run = "abc-123", ref_guid = "{MASTER-GUID}",
+    why = "chosen by you", status = "weak", srate = 44100,
     change_s = -0.000731, match = 0.6512, range = "12.0–20.0 s (busiest part)",
     notes = { "still 0.40 samples off\nafter 4 tries", "a | b" },
-    orig = { offset = 0, flag = 1, phase = 0 }, fixed = { offset = -0.000731, flag = 0, phase = 1 },
-    rot = -37, rot_touched = true, rot_added = false, rot_start = { v = 12.5, on = false },
+    orig = orig, fixed = { offset = -0.000731, flag = 0, phase = 1 },
+    rot = -37, rot_touched = true, rot_added = false, rot_start = { v = 12.5, on = false }, level_db = 1.53,
     an = { "not saved" },
   }
-  local d = A.decode_record(A.encode_record(r))
-  H.check(d ~= nil, "record decodes")
+  local t = A.track_put(nil, r)
+  local t2 = A.decode_track(A.encode_track(t))
+  H.check(t2 ~= nil and #t2.amps == 1, "record decodes")
+  H.check(t2.master == "{MASTER-GUID}" and t2.orig.flag == 1 and not t2.rot_added, "record: shared fields")
+  H.check(t2.rot_start and t2.rot_start.v == 12.5 and t2.rot_start.on == false, "record: rotator as found")
+  local d = A.track_rows(t2)[1]
+  H.check(d.amp_id == "{AMP-1}" and d.amp_label == "Ampknob - Trivium Rhythm", "record: amp")
   H.check(d.run == r.run and d.ref_guid == r.ref_guid and d.why == r.why and d.status == "weak", "record: ids, status")
   H.near(d.change_s, r.change_s, 1e-12, "record: change")
   H.near(d.match, r.match, 1e-12, "record: match")
@@ -100,12 +107,35 @@ do
   H.near(d.fixed.offset, -0.000731, 1e-15, "record: corrected offset")
   H.check(d.fixed.flag == 0 and d.fixed.phase == 1 and d.flipped, "record: corrected polarity")
   H.check(d.rot == -37 and d.rot_touched and not d.rot_added, "record: rotation")
-  H.check(d.rot_start and d.rot_start.v == 12.5 and d.rot_start.on == false, "record: rotator as found")
+  H.near(d.level_db, 1.53, 1e-12, "record: level")
+  H.near(d.gain_db, -1.5, 1e-12, "record: level match gain")
   H.check(d.an == nil and d.srate == 44100, "record: measuring data not saved")
-  local r2 = { ref_guid = "{M}", orig = { offset = 0, flag = 0, phase = 0 }, fixed = { offset = 0, flag = 0, phase = 0 } }
-  local d2 = A.decode_record(A.encode_record(r2))
-  H.check(d2 and d2.match == nil and d2.rot_start == nil and d2.range == nil and not d2.flipped, "record: empty fields")
-  H.check(A.decode_record("") == nil and A.decode_record("v=2\nmaster=x") == nil, "record: junk is ignored")
+
+  -- A second amp joins; re-aligning the first replaces it; the shared original stays.
+  local r2 = { amp_id = "{AMP-2}", amp_label = "Guitar Rig 7", ref_guid = "{MASTER-GUID}", orig = orig,
+    rot_added = true, fixed = { offset = -0.0012, flag = 0, phase = 0 }, level_db = -30 }
+  t = A.track_put(t2, r2)
+  local r1b = A.track_rows(A.decode_track(A.encode_track(t)))
+  H.check(#r1b == 2 and r1b[1].amp_id == "{AMP-1}" and r1b[2].amp_id == "{AMP-2}", "record: two amps")
+  H.check(r1b[1].rot_added and r1b[2].rot_added, "record: shared rotator flag reaches every amp")
+  H.check(r1b[2].gain_db == 24, "record: level match gain is limited to +-24 dB")
+  local again = { amp_id = "{AMP-1}", ref_guid = "{MASTER-GUID}", orig = orig, fixed = { offset = 0, flag = 0, phase = 0 } }
+  t = A.track_put(t, again)
+  H.check(#t.amps == 2, "record: re-aligned amp replaced, not added")
+  -- A different master starts again; whole-track and per-amp results don't mix.
+  H.check(#A.track_put(t, { amp_id = "{AMP-1}", ref_guid = "{OTHER}", orig = orig, fixed = orig }).amps == 1,
+    "record: new master starts again")
+  H.check(#A.track_put(t, { amp_id = "", ref_guid = "{MASTER-GUID}", orig = orig, fixed = orig }).amps == 1,
+    "record: whole-track result replaces amp results")
+
+  -- 0.5/0.6 records (one result for the whole track) still read.
+  local old = "v=1\nrun=x\nmaster={M}\nwhy=w\nstatus=done\nsrate=48000\nchange=-0.0005\nmatch=0.7\nrange=\n" ..
+    "notes=\norig=0,0,0\nfixed=-0.0005,0,1\nrot=0\nrot_touched=0\nrot_added=1\nrot_start="
+  local o = A.decode_track(old)
+  H.check(o and #o.amps == 1 and o.amps[1].amp_id == "" and o.rot_added and o.master == "{M}", "record: v1 reads")
+  local or1 = A.track_rows(o)[1]
+  H.check(or1.flipped and or1.match == 0.7 and or1.range == nil and or1.level_db == nil, "record: v1 fields")
+  H.check(A.decode_track("") == nil and A.decode_track("v=3\nmaster=x") == nil, "record: junk is ignored")
   -- Same sound, written differently: 96 samples = 2 ms at 48 kHz; a bypassed offset = no offset.
   H.check(A.same_fix({ offset = 96, flag = 2, phase = 0 }, { offset = 0.002, flag = 0, phase = 0 }, 48000), "same fix: samples")
   H.check(A.same_fix({ offset = 0.004, flag = 1, phase = 1 }, { offset = 0, flag = 0, phase = 1 }, 48000), "same fix: bypassed")
