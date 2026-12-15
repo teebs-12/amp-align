@@ -49,7 +49,9 @@ A REAPER ReaScript (Lua 5.4, ReaImGui 0.10 window). It aligns a copy of a track 
   checked by name) → `watch_pedal` sees a new top-level plugin → `S.add_pedal` wraps a plain amp in a new container
   (`TrackFX_AddByName(tr, "Container", false, -1000 - index)`, then `TrackFX_CopyToTrack` into container slot
   `0x2000000 + (pos+1)*(count+1) + (c+1)`), records `@{container}{amp}` in `PhaseAlign_amps`, moves the amp's
-  results to the container GUID, and puts the pedal right before the amp. Checked in REAPER 7.61 on a temporary track
+  results to the container GUID, and puts the pedal right before the amp. `S.name_containers` sets those containers'
+  REAPER name (`renamed_name`) to the amp's name and keeps it current; `P_EXT:PhaseAlign_names` remembers the name it
+  gave, so a container the user renamed is left alone. Checked in REAPER 7.61 on a temporary track
   (16 Dec 2026). `r.chain` (children GUIDs and on/off) is saved with each result for "changed since aligned".
 - Every amp in a run starts from the track's "before Phase Align" settings (`prepare_amp`, `bases` in `S.run`).
 - Sign convention: a positive lag means the copy is late, so new offset = old offset − lag / srate.

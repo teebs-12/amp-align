@@ -635,9 +635,10 @@ end
 
 -- A container is named after the plugins in it (or its own name, if you renamed it). When Phase Align made it
 -- around an amp, the amp comes first and the pedals follow: "Guitar Rig 7 – Citrus (+ Fuzz)".
-local function container_label(tr, fx, core)
+-- auto: the name Phase Align gave it in REAPER (not yours, so the live name is shown instead).
+local function container_label(tr, fx, core, auto)
   local own = cfg(tr, fx, "renamed_name")
-  if own ~= "" then return own, own end
+  if own ~= "" and own ~= auto then return own, own end
   local kids = children(tr, fx)
   local names, amp, pedals = {}, nil, {}
   for _, k in ipairs(kids) do
@@ -660,6 +661,24 @@ local function read_choices(tr)
   return set, cores
 end
 
+-- The names Phase Align gave the containers it made ("{guid}=name" lines). A container whose REAPER name is still
+-- that name is Phase Align's to keep up to date; one you renamed yourself keeps your name.
+local AUTONAMES = "P_EXT:PhaseAlign_names"
+
+local function read_autonames(tr)
+  local _, txt = reaper.GetSetMediaTrackInfo_String(tr, AUTONAMES, "", false)
+  local t = {}
+  for g, n in txt:gmatch("(%b{})=([^\n]*)") do t[g] = n end
+  return t
+end
+
+local function write_autonames(tr, t)
+  local parts = {}
+  for g, n in pairs(t) do parts[#parts + 1] = g .. "=" .. n end
+  table.sort(parts)
+  reaper.GetSetMediaTrackInfo_String(tr, AUTONAMES, table.concat(parts, "\n"), true)
+end
+
 local function write_choices(tr, set, cores)
   local parts = {}
   for g, sign in pairs(set) do parts[#parts + 1] = sign .. g end
@@ -671,13 +690,14 @@ end
 -- Every top-level plugin and container except Phase Align's own: { id, fx, label, full, container, chosen, on }.
 function S.chain(tr)
   local set, cores = read_choices(tr)
+  local autos = read_autonames(tr)
   local out = {}
   for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
     if not is_ours(tr, i) then
       local e = { id = reaper.TrackFX_GetFXGUID(tr, i), fx = i, on = reaper.TrackFX_GetEnabled(tr, i) }
       e.container = is_container(tr, i)
       if e.container then
-        e.label, e.full = container_label(tr, i, cores[e.id])
+        e.label, e.full = container_label(tr, i, cores[e.id], autos[e.id])
         e.sig = S.amp_chain(tr, e.id)
         e.chosen = set[e.id] ~= "-"
       else
@@ -826,12 +846,40 @@ function S.add_pedal(tr, amp_id, pedal_id)
     if top_index(tr, pedal_id) then err = "moving the pedal into the container did not work" end
   end
   write_choices(tr, set, cores)
+  S.name_containers(tr)
   reaper.PreventUIRefresh(-1)
   local name = "Phase Align: add " .. pedal_name .. " in front of an amp on track " .. S.track_number(tr)
   reaper.Undo_EndBlock2(0, name, -1)
   reaper.TrackList_AdjustWindows(false)
   if err then return nil, err end
   return name, cont_id
+end
+
+-- Name the containers Phase Align made after the amp in them ("Guitar Rig 7 – Citrus"), in REAPER's FX chain too,
+-- and keep that name up to date (e.g. another amp chosen inside Guitar Rig). Containers you renamed yourself are
+-- left alone. Returns true if a name changed.
+function S.name_containers(tr)
+  local _, cores = read_choices(tr)
+  if next(cores) == nil then return false end
+  local autos = read_autonames(tr)
+  local changed = false
+  for i = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    local id = reaper.TrackFX_GetFXGUID(tr, i)
+    if cores[id] and is_container(tr, i) then
+      local want
+      for _, k in ipairs(children(tr, i)) do
+        if k.id == cores[id] then want = k.name end
+      end
+      local cur = cfg(tr, i, "renamed_name")
+      if want and (cur == "" or cur == autos[id]) and (cur ~= want or autos[id] ~= want) then
+        reaper.TrackFX_SetNamedConfigParm(tr, i, "renamed_name", want)
+        autos[id] = want
+        changed = true
+      end
+    end
+  end
+  if changed then write_autonames(tr, autos) end
+  return changed
 end
 
 -- Choose or leave out one plugin / container as an amp. One undo point; returns its name.

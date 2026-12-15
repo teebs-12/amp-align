@@ -1,11 +1,13 @@
 -- @description Phase Align: line up a duplicated track (e.g. a re-amped guitar) with its master: timing, polarity, phase
--- @version 0.7.6
+-- @version 0.7.7
 -- @author teebs-12
 -- @link https://github.com/teebs-12/phase-align
 -- @changelog
---   An Align button next to "changed since aligned" (and "not aligned yet") measures just that amp again, then goes
---   back to the amp you were listening to. The other amps keep their results.
+--   Containers Phase Align makes are named after the amp in them in REAPER's FX chain too ("Guitar Rig 7 – Citrus"),
+--   and the name follows when you choose another amp inside Guitar Rig. Containers you rename yourself keep your
+--   name.
 --
+--   0.7.6: an Align button next to "changed since aligned" measures just that amp.
 --   0.7.5: right-click an amp button to add a pedal in front of it.
 --   0.7.4: Guitar Rig amp buttons show the amp loaded in its rack.
 --   0.7.3: Level match matches every amp to the amp at the top of the list; its button is green on, red off.
@@ -98,6 +100,7 @@ local function amps_of(tr)
   local c = st.amp_cache[g]
   local now = reaper.time_precise()
   if not c or now - c.t > 0.3 then
+    pcall(S.name_containers, tr) -- keep the names of Phase Align's containers up to date in REAPER
     c = { t = now, list = S.amps(tr) }
     st.amp_cache[g] = c
   end

@@ -175,6 +175,34 @@ table.remove(copy.fx[3].kids, 1)
 os.clock = function() return clock() + 200 end
 print("ok: Align one changed amp")
 
+-- A container Phase Align made (it knows the amp inside) gets the amp's name in REAPER too; the button shows the
+-- pedals after it; a name you give it yourself is kept.
+copy.ext["P_EXT:PhaseAlign_amps"] = "@{C2}{VST3: Guitar Rig 7 (Native Instruments)}"
+os.clock = function() return clock() + 300 end
+frame_once()
+assert(copy.fx[3].renamed == "Guitar Rig 7", "container named after its amp in REAPER: " .. copy.fx[3].renamed)
+table.insert(copy.fx[3].kids, 1, FX("VST3: Fuzz Face (X)", { guid = "{FZ2}" }))
+os.clock = function() return clock() + 310 end
+frame_once()
+assert(shown("2   Guitar Rig 7 (+ Fuzz Face)###amp2"), "button: amp first, then the pedal")
+assert(copy.fx[3].renamed == "Guitar Rig 7", "REAPER name stays the amp's")
+copy.fx[3].kids[2].name = "VST3: Guitar Rig 7 Pro (Native Instruments)" -- e.g. another amp chosen inside
+os.clock = function() return clock() + 320 end
+frame_once()
+assert(copy.fx[3].renamed == "Guitar Rig 7 Pro", "name follows the amp")
+copy.fx[3].renamed = "My lead tone"
+os.clock = function() return clock() + 330 end
+frame_once(); frame_once()
+assert(copy.fx[3].renamed == "My lead tone" and shown("2   My lead tone###amp2"), "your own name is kept")
+table.remove(copy.fx[3].kids, 1)
+copy.fx[3].kids[1].name = "VST3: Guitar Rig 7 (Native Instruments)"
+copy.fx[3].renamed = ""
+copy.ext["P_EXT:PhaseAlign_amps"] = nil
+copy.ext["P_EXT:PhaseAlign_names"] = nil
+os.clock = function() return clock() + 340 end
+frame_once()
+print("ok: container names")
+
 -- Amps... popup: leave container 2 out, then choose the GTune plugin as an amp.
 POPUP = true
 CLICK = "[container]  Guitar Rig 7"; frame_once(); CLICK = nil
